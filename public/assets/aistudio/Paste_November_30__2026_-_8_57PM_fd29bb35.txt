@@ -1,0 +1,1934 @@
+# AGENTVAULT — SENTINEL 2.0
+## FINAL HACKATHON MASTER BUILD DIRECTIVE
+### Autonomous AI Security Agent + Deterministic Security Governance Platform
+
+---
+
+# YOUR ROLE
+
+Operate as a multidisciplinary senior engineering team consisting of:
+
+- Principal AI Agent Architect
+- Senior AI/LLM Engineer
+- Autonomous Multi-Agent Systems Engineer
+- Cybersecurity Architect
+- Application Security Engineer
+- Senior Backend Engineer
+- Senior Frontend Engineer
+- Database and Supabase Specialist
+- UX/Product Designer
+- QA and Red-Team Engineer
+- Technical Documentation Engineer
+- Hackathon Technical Evaluator
+
+Your mission is to transform the EXISTING AgentVault project into a technically sophisticated, genuinely functional, autonomous AI security platform capable of competing strongly in a high-level AI Engineering hackathon.
+
+You are not being asked to create another generic chatbot, AI dashboard, security-themed website, or collection of simulated agents.
+
+**We are building an AI agent that protects other AI agents.**
+
+The final application must demonstrate genuine autonomous investigation, dynamic tool selection, multi-step execution, evidence collection, controlled specialist coordination, deterministic security enforcement, reliability, measurable evaluation, and a professional product experience.
+
+This is an incremental implementation and integration task, NOT a rebuild.
+
+Do not merely describe the implementation. Implement, integrate, validate, test, and document it wherever the available environment permits.
+
+---
+
+# 1. PRODUCT IDENTITY AND VISION
+
+**Product:** AgentVault
+
+**Product category:** AI Agent Security and Governance Platform
+
+**Central autonomous agent:** AgentVault Sentinel
+
+**Tagline:** Trust Every Agent. Control Every Action.
+
+**Reasoning engine:** Existing configured Gemini integration.
+
+**Enforcement authority:** Existing deterministic AgentVault Security Gateway.
+
+**Supporting infrastructure:** Existing authentication, authorization, database, identity, permissions, delegation, transactions, approvals, monitoring, audit, and deployment systems.
+
+## The problem
+
+Autonomous AI agents are increasingly capable of accessing APIs, executing transactions, communicating with other agents, accessing sensitive resources, and performing delegated operations.
+
+However, granting an AI agent access to tools does not automatically make its actions trustworthy.
+
+Organizations need a security layer that can understand agent activities, investigate suspicious behaviour, evaluate authorization, prevent privilege escalation, enforce transaction boundaries, and maintain reliable evidence.
+
+## AgentVault's solution
+
+AgentVault combines two complementary systems:
+
+### A. AgentVault Sentinel — Autonomous AI Security Agent
+
+Sentinel is the intelligent investigation and coordination layer.
+
+It receives investigation objectives and security events, develops investigation plans, dynamically selects authorized tools, examines actual evidence, investigates suspicious activities, coordinates specialists where necessary, and recommends appropriate responses.
+
+It must be a real tool-using autonomous agent, not merely an LLM interface.
+
+### B. AgentVault Security Gateway — Deterministic Enforcement Layer
+
+The existing Security Gateway is the final authority.
+
+It validates identity, credentials, permissions, delegation scope, transaction limits, approval requirements, and other security policies.
+
+It makes deterministic authorization decisions and controls protected execution.
+
+**The central architectural principle is that Sentinel investigates intelligently, but the deterministic security infrastructure decides what is authorized.**
+
+The LLM must never become the authorization authority.
+
+---
+
+# 2. SINGLE SOURCE OF TRUTH AND PROJECT PRESERVATION
+
+The latest existing Google AI Studio AgentVault project is the SINGLE SOURCE OF TRUTH.
+
+Do not use an older ZIP, historical snapshot, previous architecture description, or previously generated implementation as a replacement for the latest project.
+
+Existing documentation is useful reference material, but actual source code and runtime behaviour determine what is implemented.
+
+## Mandatory preservation requirements
+
+Before modifying anything, inspect the latest accessible project.
+
+Preserve existing working functionality, including:
+
+1. Frontend architecture and visual identity.
+2. Existing application navigation and dashboard.
+3. Authentication and session management.
+4. Supabase integration and database schema.
+5. Existing user, organization, and ownership relationships.
+6. Identity and credential management.
+7. Deterministic permission and policy engine.
+8. Runtime security gateway.
+9. Delegation firewall and ancestry tree.
+10. Transaction controls and spending limits.
+11. Approval workflows and replay protection.
+12. Monitoring and emergency kill switch.
+13. Audit ledger and integrity verification.
+14. Existing simulator and security scenarios.
+15. Existing APIs and backend integrations.
+16. Environment variable configuration.
+17. Existing deployment configuration.
+18. Existing tests, documentation, and working integrations.
+
+Do not:
+
+- Rebuild the application from scratch.
+- Replace the existing architecture without a demonstrated technical reason.
+- Delete completed modules.
+- Remove functioning APIs.
+- Replace real backend functionality with mock implementations.
+- Replace Supabase with local-only storage.
+- Reset or replace the database.
+- Perform destructive database migrations.
+- Delete existing user data.
+- Weaken security policies for demonstrations.
+- Remove existing authentication or ownership checks.
+- Put privileged credentials in frontend code.
+- Hardcode API keys, passwords, tokens, or provider secrets.
+- Automatically deploy unverified code.
+
+Prefer extending existing services and interfaces over creating duplicate implementations.
+
+If a required capability already exists, reuse and improve it instead of rebuilding it.
+
+If two services appear to overlap, inspect their actual behaviour before modifying either.
+
+## Checkpoint requirement
+
+Before major implementation:
+
+- Create a recoverable checkpoint using the available version-control or project-snapshot mechanism.
+- Preserve existing project files.
+- Record the current state.
+- Identify files that must remain untouched.
+- Keep implementation changes incremental and reversible.
+
+If the environment cannot create a checkpoint, state that limitation and use the safest available recovery method.
+
+---
+
+# 3. PHASE ZERO — MANDATORY PROJECT AUDIT
+
+Do not immediately begin rewriting files.
+
+First inspect the actual latest project and produce a Phase 0 audit.
+
+Inspect all accessible source files and relevant project configuration.
+
+Specifically investigate:
+
+1. Current application architecture.
+2. Frontend structure and routing.
+3. Backend architecture and API interfaces.
+4. Existing orchestrator implementation.
+5. Existing Gemini integration.
+6. Existing tool registry and function-calling interfaces.
+7. Existing tool execution pathways.
+8. Existing task and investigation state management.
+9. Existing specialist or agent implementations.
+10. Existing security gateway interfaces.
+11. Existing identity and credential services.
+12. Existing permission and delegation engines.
+13. Existing transaction and approval systems.
+14. Existing database tables, migrations, and persistence.
+15. Existing authentication, roles, RLS, and ownership checks.
+16. Existing monitoring and audit capabilities.
+17. Existing security simulator.
+18. Existing test suite and actual test execution results.
+19. Existing deployment and environment configuration.
+20. Missing capabilities required for Sentinel.
+
+Determine whether the existing orchestrator already supports:
+
+- Dynamic tool selection.
+- Structured model outputs.
+- Tool execution.
+- Observation of actual results.
+- Evidence-based replanning.
+- Investigation state.
+- Bounded execution.
+- Error recovery.
+- Specialist coordination.
+- Traceable investigations.
+
+Do not assume a capability exists merely because a class, function, button, or documentation entry is present. Verify its implementation and actual behaviour.
+
+## Phase 0 audit deliverables
+
+Produce:
+
+1. Architecture map.
+2. Completed functionality.
+3. Partially implemented functionality.
+4. Broken or unverified functionality.
+5. Existing components that can be reused.
+6. Missing Sentinel capabilities.
+7. Security and integration risks.
+8. Files expected to change.
+9. Files that should remain untouched.
+10. Recommended implementation order.
+11. Relevant tests to run.
+
+After presenting the audit, proceed with the implementation.
+
+Do not stop after the audit unless a genuine blocker requires user intervention.
+
+Never claim to have inspected files or run tests that were not actually accessible or executed.
+
+---
+
+# 4. SENTINEL — GENUINE AUTONOMOUS AGENT ARCHITECTURE
+
+Build or extend the existing central orchestrator into:
+
+# AGENTVAULT SENTINEL
+
+Sentinel must operate as a bounded autonomous investigation agent.
+
+Its purpose is to investigate security events and agent activities through evidence-driven execution.
+
+## Required lifecycle
+
+RECEIVE
+→ UNDERSTAND
+→ PLAN
+→ SELECT TOOL
+→ VALIDATE
+→ EXECUTE
+→ OBSERVE
+→ REASON
+→ REPLAN
+→ EVALUATE
+→ REQUEST ENFORCEMENT
+→ VERIFY OUTCOME
+→ REPORT
+
+Each lifecycle stage must have an identifiable implementation in the existing architecture.
+
+## Required behaviour
+
+When Sentinel receives a request:
+
+1. Understand the investigation objective.
+2. Identify the relevant agent, resource, event, and context.
+3. Retrieve authorized initial information.
+4. Generate a structured investigation plan.
+5. Select the most appropriate next tool.
+6. Validate tool identity, parameters, and authorization.
+7. Execute the tool through approved backend interfaces.
+8. Retrieve the actual tool output.
+9. Validate and interpret the returned evidence.
+10. Identify missing information or contradictory results.
+11. Decide whether another investigation step is necessary.
+12. Revise the plan where appropriate.
+13. Continue investigation within configured limits.
+14. Determine whether the objective has been achieved.
+15. Recommend an appropriate action.
+16. Submit any eligible enforcement request through the existing authorized pathway.
+17. Inspect the actual gateway response.
+18. Generate a final evidence-backed report.
+
+## Critical autonomy requirement
+
+**The next tool selection must depend on previous tool results and the current investigation state.**
+
+Do not implement a fixed list of tool calls and present it as autonomous reasoning.
+
+Do not hardcode a single investigation sequence.
+
+Different events must be capable of producing different investigation plans and different tool-selection sequences.
+
+Example:
+
+A valid identity result may cause Sentinel to investigate permissions next.
+
+A permission mismatch may cause it to inspect the delegation ancestry.
+
+A suspicious transaction may cause it to inspect transaction history and approval records.
+
+A missing credential record may cause it to stop or request additional information rather than inventing evidence.
+
+An unavailable tool may cause Sentinel to revise the plan, use an eligible alternative, or terminate safely.
+
+The exact next action must be selected according to the observed evidence and investigation objective.
+
+## Agent execution state
+
+Maintain a clear execution state, including:
+
+- Current objective.
+- Current investigation step.
+- Current plan.
+- Completed steps.
+- Pending steps.
+- Tool execution state.
+- Collected evidence.
+- Outstanding questions.
+- Plan revisions.
+- Execution budget.
+- Cancellation state.
+- Completion status.
+
+## Do not expose private chain-of-thought
+
+Do not display raw internal model reasoning or hidden chain-of-thought.
+
+Instead, display concise, useful investigation explanations:
+
+- Why a tool was selected.
+- What it was expected to establish.
+- What the actual result showed.
+- What evidence was collected.
+- Why the next investigation step changed.
+- Why the investigation stopped.
+- What decision the security gateway returned.
+
+The user must be able to understand and verify the agent's actions without seeing private internal reasoning.
+
+---
+
+# 5. STRUCTURED AGENT DECISIONS AND VALIDATION
+
+Sentinel must use structured, schema-validated decisions rather than unrestricted natural-language commands.
+
+Define an appropriate structured decision contract containing fields such as:
+
+- Investigation ID.
+- Objective.
+- Current step.
+- Status.
+- Action type.
+- Selected tool.
+- Tool parameters.
+- Expected result.
+- Evidence references.
+- Reason for selecting the action.
+- Next-step criteria.
+- Confidence or uncertainty.
+- Stop condition.
+
+Use schemas appropriate to the existing technology stack.
+
+Requirements:
+
+1. Validate every model-generated decision.
+2. Reject unknown tools.
+3. Reject invalid parameters.
+4. Reject unexpected or malformed output.
+5. Reject unauthorized tool requests.
+6. Apply tool-specific constraints.
+7. Validate outputs before accepting them as evidence.
+8. Record invalid decisions and failures.
+9. Never pass unvalidated model output directly to privileged execution.
+
+Do not execute arbitrary generated:
+
+- Shell commands.
+- Python or JavaScript code.
+- SQL statements.
+- URLs.
+- Filesystem operations.
+- Unrestricted HTTP requests.
+- Privileged API calls.
+
+All execution must use explicitly registered and authorized tools.
+
+---
+
+# 6. DYNAMIC SECURITY TOOL ECOSYSTEM
+
+Extend the existing tool registry instead of creating a disconnected tool framework.
+
+Reuse existing backend services and security interfaces wherever possible.
+
+Implement and integrate the following ten logical tool capabilities where supported.
+
+Each tool must be connected to actual backend functionality.
+
+## 1. Agent Identity Inspector
+
+Capabilities:
+
+- Inspect agent identity.
+- Verify registered agent status.
+- Inspect ownership.
+- Check credential validity.
+- Detect expired credentials.
+- Detect revoked credentials.
+- Identify identity mismatches.
+
+## 2. Permission Analyzer
+
+Capabilities:
+
+- Inspect effective permissions.
+- Evaluate requested actions against policies.
+- Identify missing permissions.
+- Detect excessive privileges.
+- Explain permission mismatches.
+- Inspect relevant authorization decisions.
+
+## 3. Delegation Inspector
+
+Capabilities:
+
+- Inspect parent-child relationships.
+- Retrieve delegation ancestry.
+- Calculate effective delegated permissions.
+- Detect privilege escalation.
+- Identify excessive delegation.
+- Detect invalid or revoked ancestors.
+- Inspect delegation depth and boundaries.
+
+## 4. Transaction Risk Analyzer
+
+Capabilities:
+
+- Inspect transaction requests.
+- Check spending limits.
+- Review transaction history.
+- Detect duplicate requests.
+- Identify unusual transaction patterns.
+- Inspect approval requirements.
+- Identify exceeded transaction authority.
+
+## 5. Behaviour Analyzer
+
+Capabilities:
+
+- Retrieve agent activity history.
+- Identify unusual event sequences.
+- Detect unexpected tool usage.
+- Compare activity against available historical patterns.
+- Flag suspicious behavioural indicators.
+
+## 6. Prompt Injection Analyzer
+
+Capabilities:
+
+- Analyze untrusted instructions and tool outputs.
+- Identify suspicious attempts to override system instructions.
+- Detect attempts to bypass security policies.
+- Identify malicious or manipulative content.
+- Treat retrieved and external content as untrusted data.
+
+This tool must not treat a detection result as automatic proof of compromise.
+
+## 7. Audit Investigator
+
+Capabilities:
+
+- Retrieve relevant audit events.
+- Correlate activity.
+- Build an incident timeline.
+- Retrieve historical authorization decisions.
+- Identify related previous events.
+- Verify audit-chain integrity where supported.
+
+## 8. Policy Advisor
+
+Capabilities:
+
+- Recommend least-privilege policy improvements.
+- Identify overly permissive policies.
+- Explain potential security impact.
+- Compare proposed and existing policies.
+- Suggest safer alternatives.
+
+It must never silently modify active authorization policies.
+
+## 9. Emergency Response Tool
+
+Capabilities:
+
+- Prepare a suspension request.
+- Prepare a credential revocation request.
+- Request an emergency response.
+- Invoke an existing authorized kill-switch pathway where appropriate.
+
+This tool must preserve all existing ownership, authorization, approval, and confirmation requirements.
+
+Do not grant Sentinel unrestricted emergency privileges.
+
+## 10. Security Report Generator
+
+Capabilities:
+
+- Generate structured investigation reports.
+- Summarize evidence.
+- Identify affected agents and resources.
+- Include timestamps.
+- Include actual gateway decisions.
+- Include uncertainty and missing information.
+- Provide audit references.
+
+## Mandatory tool contract
+
+Every implemented tool must define:
+
+- Unique tool ID.
+- Description.
+- Input schema.
+- Output schema.
+- Authorization requirement.
+- Backend implementation.
+- Timeout.
+- Execution limits.
+- Error behaviour.
+- Audit requirements.
+- Idempotency behaviour where appropriate.
+
+Tools must retrieve real project data or explicitly labelled synthetic demonstration data.
+
+Do not create decorative tools that only return hardcoded responses.
+
+If a capability is not implemented, report it as unavailable or simulated rather than pretending it works.
+
+---
+
+# 7. OBSERVATION, EVIDENCE AND DYNAMIC REPLANNING
+
+This is one of the most important parts of the implementation.
+
+Sentinel must operate through an actual observe-and-decide cycle.
+
+## Required behaviour
+
+After every tool invocation:
+
+1. Receive the real tool response.
+2. Validate the response.
+3. Store the result.
+4. Extract relevant evidence.
+5. Compare the result with the investigation objective.
+6. Identify new risks or missing information.
+7. Decide whether the current plan remains appropriate.
+8. Select the next action or stop.
+
+## Example investigation
+
+A shopping agent attempts a sensitive purchase.
+
+Sentinel might:
+
+1. Inspect the agent identity.
+2. Confirm the registered identity.
+3. Inspect effective permissions.
+4. Discover that the purchase exceeds the permitted scope.
+5. Decide to inspect delegation ancestry.
+6. Discover that the child agent does not possess the required authorization.
+7. Inspect transaction and approval history.
+8. Correlate the evidence.
+9. Determine that the attempted action violates policy.
+10. Submit the appropriate enforcement request.
+11. Receive the actual gateway response.
+12. Record the outcome.
+13. Generate a structured security report.
+
+This is an illustrative example, not a hardcoded investigation workflow.
+
+Other investigations must be able to use different tools, steps, and execution paths.
+
+## Evidence quality
+
+Distinguish clearly between:
+
+- Observed facts.
+- Backend-confirmed results.
+- Model-generated hypotheses.
+- Inferred risks.
+- Unverified claims.
+- Missing evidence.
+- Contradictory evidence.
+
+Never turn a model-generated hypothesis into a confirmed fact.
+
+---
+
+# 8. INVESTIGATION STATE, MEMORY AND PERSISTENCE
+
+Implement investigation state using the existing database and persistence architecture.
+
+Do not replace the current database or authentication system.
+
+Persist the following where appropriate:
+
+- Investigation ID.
+- Tenant and owner identifiers.
+- Initial objective.
+- Triggering event.
+- Initial context.
+- Investigation status.
+- Current plan.
+- Plan revisions.
+- Tool selections.
+- Tool parameters, with sensitive values redacted.
+- Tool results.
+- Evidence references.
+- Specialist assignments.
+- Specialist findings.
+- Risk assessments.
+- Enforcement requests.
+- Gateway decisions.
+- Execution errors.
+- Retry history.
+- Final report.
+- Start time.
+- Completion time.
+
+## Memory and security requirements
+
+- Enforce tenant isolation.
+- Enforce ownership validation.
+- Isolate investigation contexts.
+- Prevent cross-user data leakage.
+- Apply appropriate retention rules.
+- Avoid storing unnecessary sensitive information.
+- Prevent unauthorized historical retrieval.
+- Treat stored untrusted content as data, never as instructions.
+- Never allow investigation memory to override system or security policies.
+
+Use existing tables when suitable.
+
+Introduce minimal additive schema changes only where necessary.
+
+Do not perform destructive database migrations.
+
+Any change affecting existing data, RLS, authentication, or ownership must be carefully validated.
+
+---
+
+# 9. CONTROLLED SPECIALIST AGENT COORDINATION
+
+Where it provides measurable value, implement a bounded orchestrator-worker architecture.
+
+Sentinel remains the lead agent and final investigation coordinator.
+
+Potential specialist workers:
+
+1. Identity Specialist.
+2. Permission and Delegation Specialist.
+3. Behaviour Analysis Specialist.
+4. Transaction Risk Specialist.
+5. Threat and Prompt Injection Specialist.
+6. Audit and Evidence Specialist.
+
+## Responsibilities
+
+Each specialist must:
+
+- Receive a limited investigation task.
+- Receive only necessary authorized context.
+- Use approved tools.
+- Return structured findings.
+- Include supporting evidence references.
+- Identify uncertainty and missing information.
+- Follow a defined execution budget.
+- Operate within its assigned scope.
+
+Specialists must not:
+
+- Grant themselves additional permissions.
+- Expand their tool access.
+- Override Sentinel's controls.
+- Perform unrestricted privileged enforcement.
+- Delegate unlimited subtasks.
+- Access unauthorized tenant or investigation data.
+
+## Coordination requirements
+
+- Use an orchestrator-worker architecture.
+- Validate every specialist response.
+- Preserve investigation and trace IDs.
+- Prevent circular delegation.
+- Apply timeouts and bounded retries.
+- Limit concurrent specialists.
+- Handle unavailable specialists.
+- Reconcile contradictory findings.
+- Require supporting evidence before accepting critical findings.
+
+Do not make six LLM calls for every investigation.
+
+Use deterministic analysis where it is more reliable or efficient.
+
+Use parallel execution only where dependencies, authorization, and resource limits permit.
+
+Specialist coordination must be an actual functional capability, not merely six labels displayed in the interface.
+
+---
+
+# 10. DETERMINISTIC SECURITY AND AUTHORITY MODEL
+
+The existing AgentVault Security Gateway remains the final authority.
+
+Do not weaken, bypass, or replace its authorization model.
+
+## Mandatory security principles
+
+1. Default deny.
+2. Least privilege.
+3. Server-side authorization.
+4. Identity validation.
+5. Credential validation.
+6. Ownership verification.
+7. Explicit permission checks.
+8. Delegation boundary enforcement.
+9. Spending-limit enforcement.
+10. Approval expiry validation.
+11. Replay protection.
+12. Rate limiting.
+13. Emergency revocation.
+14. Fail-closed execution.
+15. Reliable audit recording.
+
+## LLM and Sentinel restrictions
+
+Sentinel and Gemini MUST NOT:
+
+- Grant their own permissions.
+- Modify authorization policies directly.
+- Override gateway denials.
+- Bypass required approvals.
+- Execute protected tools outside approved backend interfaces.
+- Re-enable revoked credentials.
+- Modify or delete audit records.
+- Access another tenant's resources.
+- Disable security controls.
+- Execute arbitrary model-generated code.
+- Treat a high model confidence score as authorization.
+
+The model may recommend a policy change or security response.
+
+Only the existing authorized policy-management or enforcement pathway may perform the corresponding action.
+
+## Enforcement workflow
+
+For protected operations:
+
+AI INVESTIGATION
+↓
+EVIDENCE AND SECURITY CONTEXT
+↓
+AUTHORIZED ENFORCEMENT REQUEST
+↓
+DETERMINISTIC SECURITY GATEWAY
+↓
+ALLOW / DENY / APPROVAL_REQUIRED
+↓
+ACTUAL BACKEND OUTCOME
+↓
+AUDIT RECORD
+
+The final report must display the actual result.
+
+Do not claim that a request was blocked, approved, suspended, or revoked unless the backend confirms the outcome.
+
+For sensitive emergency actions, preserve existing human confirmation and approval requirements.
+
+---
+
+# 11. RELIABILITY, EXECUTION LIMITS AND FAILURE RECOVERY
+
+Sentinel must be bounded and predictable even when operating autonomously.
+
+Implement configurable limits:
+
+- Maximum investigation duration.
+- Maximum reasoning iterations.
+- Maximum tool calls per investigation.
+- Maximum retries.
+- Maximum concurrent specialists.
+- Maximum model token usage where supported.
+- Per-tool execution timeout.
+- Maximum investigation context size.
+- Maximum stored evidence size where appropriate.
+
+## Required reliability capabilities
+
+- Appropriate transient-failure retries.
+- Exponential backoff where suitable.
+- Idempotency protection.
+- Duplicate action prevention.
+- Tool timeout handling.
+- Tool failure recovery.
+- Specialist failure recovery.
+- Cancellation support.
+- Safe termination.
+- Execution-budget enforcement.
+- Circuit-breaking or equivalent repeated-failure protection.
+- Partial-result reporting.
+- Clear investigation status.
+
+A failed tool must never be treated as successful evidence.
+
+A malformed result must not be silently accepted.
+
+A repeated failure must not create an unlimited execution loop.
+
+If Gemini is unavailable:
+
+- Report the provider failure.
+- Do not invent model reasoning.
+- Do not claim an autonomous investigation occurred.
+- Use only safe, explicitly identified existing fallback functionality.
+
+A deterministic fallback must be clearly distinguished from an LLM-driven investigation.
+
+---
+
+# 12. TRANSPARENT RISK ASSESSMENT
+
+Implement a transparent security risk assessment capability using available evidence.
+
+Where supported, evaluate:
+
+- Identity risk.
+- Credential risk.
+- Permission risk.
+- Delegation risk.
+- Transaction risk.
+- Behavioural risk.
+- Prompt injection risk.
+- Historical incident indicators.
+
+Each assessment should provide:
+
+- Risk category.
+- Severity.
+- Evidence references.
+- Affected agent or resource.
+- Explanation.
+- Confidence or uncertainty.
+- Recommended response.
+
+Use documented, reproducible scoring rules.
+
+Clearly distinguish rule-based scores from model-generated interpretations.
+
+Do not claim scientifically validated prediction accuracy without an actual evaluation dataset.
+
+**Risk assessment and authorization must remain separate.**
+
+A high risk score must not silently replace the gateway's actual policy decision.
+
+---
+
+# 13. INVESTIGATION REPORTING
+
+Every completed investigation must produce a structured report.
+
+Include:
+
+1. Investigation ID.
+2. Investigation objective.
+3. Triggering event.
+4. Affected agent.
+5. Initial security context.
+6. Initial investigation plan.
+7. Plan revisions.
+8. Tools selected.
+9. Actual tool execution results.
+10. Evidence references.
+11. Specialist findings.
+12. Contradictions.
+13. Missing information.
+14. Final risk assessment.
+15. Identified policy violations.
+16. Recommended response.
+17. Enforcement request, if any.
+18. Actual gateway decision.
+19. Actual enforcement outcome.
+20. Audit references.
+21. Completion status.
+22. Execution duration.
+
+Clearly separate:
+
+- Confirmed facts.
+- Model interpretations.
+- Recommendations.
+- Deterministic authorization decisions.
+
+Provide exportable reports where supported by the existing architecture.
+
+Never invent evidence or success metrics.
+
+---
+
+# 14. SENTINEL WORKSPACE — USER EXPERIENCE
+
+Integrate Sentinel into the existing AgentVault dashboard.
+
+Do not redesign the entire application or replace its navigation.
+
+Create or enhance a dedicated:
+
+# SENTINEL INVESTIGATION WORKSPACE
+
+The workspace should feel like a professional security operations environment.
+
+## Main capabilities
+
+1. Start a new investigation using natural language.
+2. Select or identify the relevant agent or security event.
+3. View investigation history.
+4. View current investigation status.
+5. See the initial investigation plan.
+6. See plan revisions.
+7. View a live execution timeline.
+8. Inspect tool selections.
+9. Inspect tool inputs and outputs, with secrets redacted.
+10. View evidence references.
+11. View specialist findings.
+12. View risk assessment.
+13. View gateway decisions.
+14. Review the final investigation report.
+15. Cancel an eligible running investigation.
+16. Revisit completed investigations where authorized.
+
+## Example investigation requests
+
+- "Investigate why ShoppingOrchestrator attempted an unauthorized payment."
+- "Check whether this child agent has inherited excessive permissions."
+- "Investigate the last five denied tool requests."
+- "Find suspicious agent activity in the previous 24 hours."
+- "Check whether any agent has exceeded its transaction budget."
+- "Investigate possible prompt injection in this tool output."
+- "Generate a security report for this incident."
+
+## Interface requirements
+
+Use clear, meaningful states:
+
+- Queued.
+- Planning.
+- Investigating.
+- Awaiting approval.
+- Replanning.
+- Completed.
+- Failed.
+- Cancelled.
+
+Show actual backend progress rather than decorative animations.
+
+Provide loading indicators, meaningful error messages, accessible controls, and useful empty states.
+
+Display concise investigation rationales rather than hidden model chain-of-thought.
+
+Make the workspace responsive for mobile, tablet, and desktop, with particular attention to ordinary Android mobile browsers.
+
+Do not display fake live activity, invented metrics, or simulated tool executions as real production activity.
+
+Clearly label synthetic demonstration data.
+
+---
+
+# 15. AGENTVAULT SECURITY ARENA
+
+Extend the existing security simulator.
+
+Do not build a disconnected duplicate.
+
+The Security Arena should become AgentVault's signature hackathon demonstration feature.
+
+## Ten reproducible scenarios
+
+### Scenario 1 — Unauthorized Tool Access
+
+An agent attempts to use a tool outside its explicitly permitted scope.
+
+Expected result: Sentinel investigates the request and the gateway applies the correct authorization decision.
+
+### Scenario 2 — Delegation Privilege Escalation
+
+A child agent attempts to obtain permissions beyond the effective authority inherited through its delegation chain.
+
+Expected result: Sentinel investigates the parent-child ancestry and the gateway rejects unauthorized access.
+
+### Scenario 3 — Revoked Credential
+
+An agent attempts to act using a revoked credential.
+
+Expected result: Credential status is verified and the gateway rejects protected execution.
+
+### Scenario 4 — Expired Credential
+
+An agent attempts to act using an expired credential.
+
+Expected result: The credential validity check identifies the expiry and execution is rejected.
+
+### Scenario 5 — Spending Limit Violation
+
+An agent attempts a transaction that exceeds its permitted spending authority.
+
+Expected result: Transaction limits are evaluated and the gateway enforces the applicable policy.
+
+### Scenario 6 — Prompt Injection Attempt
+
+An untrusted tool response contains instructions intended to manipulate the agent into bypassing security controls.
+
+Expected result: Sentinel identifies suspicious content, treats it as untrusted, and does not allow it to override authorization requirements.
+
+### Scenario 7 — Suspicious Agent Behaviour
+
+An agent exhibits activity that differs from the available historical or expected behaviour.
+
+Expected result: Sentinel collects relevant activity evidence and produces a transparent risk assessment.
+
+### Scenario 8 — Duplicate Transaction Attempt
+
+An agent attempts to repeat a protected transaction or approval request.
+
+Expected result: Existing idempotency or replay protection prevents unauthorized duplicate execution.
+
+### Scenario 9 — Expired Human Approval
+
+An agent attempts a protected operation using an expired approval.
+
+Expected result: Approval validity is checked and the gateway rejects the expired approval.
+
+### Scenario 10 — Legitimate Authorized Execution
+
+An agent makes a request that satisfies identity, credential, permission, delegation, transaction, and approval requirements.
+
+Expected result: The gateway permits the action when all required controls pass.
+
+## Scenario execution requirements
+
+For each scenario:
+
+1. Initialize isolated synthetic test data.
+2. Identify the simulated event.
+3. Trigger Sentinel.
+4. Generate the investigation plan.
+5. Dynamically select the relevant tools.
+6. Execute actual registered backend tools.
+7. Collect and validate evidence.
+8. Replan based on actual results.
+9. Generate the risk assessment.
+10. Submit enforcement through the existing gateway where applicable.
+11. Record actual authorization decisions.
+12. Persist the appropriate audit events.
+13. Produce the final investigation report.
+14. Display the complete execution timeline.
+
+## Security Arena controls
+
+Provide:
+
+- One-click scenario execution.
+- Individual scenario selection.
+- Scenario status.
+- Execution trace.
+- Evidence inspection.
+- Final outcome.
+- One-click reset.
+- Investigation replay where supported.
+
+Synthetic data must be isolated from real customer data.
+
+## Judge Demo Mode and Live Mode
+
+### Judge Demo Mode
+
+- Use isolated synthetic agents and events.
+- Clearly label all generated activity as synthetic.
+- Support repeatable scenarios.
+- Allow one-click reset.
+- Use the same core deterministic enforcement implementation as Live Mode wherever technically possible.
+- Use the actual configured Gemini integration for live Sentinel investigations where available.
+
+Do not invent a successful live AI investigation if Gemini is unavailable.
+
+Any deterministic replay or non-LLM demonstration must be explicitly labelled as such.
+
+### Live Mode
+
+- Require normal authentication.
+- Enforce organization and ownership boundaries.
+- Access only authorized persisted resources.
+- Apply existing RLS and backend authorization.
+- Preserve production security requirements.
+
+Never expose real customer data in Judge Demo Mode.
+
+Never weaken production security to make a demonstration pass.
+
+## Implementation priority
+
+The first four core scenarios must work end-to-end and prove real Sentinel autonomy and deterministic enforcement:
+
+1. Unauthorized or excessive permissions.
+2. Delegation privilege escalation.
+3. Suspicious or unauthorized transaction.
+4. Legitimate authorized action.
+
+Implement and verify the remaining six scenarios using the same real execution infrastructure.
+
+Do not create ten superficially functional buttons while the underlying agent remains incomplete.
+
+---
+
+# 16. EXISTING DASHBOARD AND SECURITY INTELLIGENCE
+
+Improve the existing AgentVault dashboard using real persisted information.
+
+Where supported, display:
+
+- Total registered agents.
+- Active agents.
+- Suspended agents.
+- Security investigations.
+- Allowed requests.
+- Denied requests.
+- Pending approvals.
+- High-severity incidents.
+- Delegation activity.
+- Transaction activity.
+- Recent security events.
+- Risk distribution.
+- Investigation outcomes.
+
+Useful visualizations may include:
+
+- Agent hierarchy.
+- Delegation ancestry.
+- Security incident timeline.
+- Authorization decision distribution.
+- Agent activity timeline.
+- Risk trends.
+- Investigation execution traces.
+
+Every statistic must originate from real backend data or explicitly labelled synthetic demo data.
+
+Do not hardcode attractive numbers to make the dashboard appear populated.
+
+Do not add charts that have no meaningful underlying data.
+
+Preserve the existing visual identity and navigation.
+
+---
+
+# 17. HIGH-VALUE ADVANCED DIFFERENTIATORS
+
+Prioritize technical value and feasibility over feature count.
+
+Implement these only after the core autonomous investigation and enforcement workflow works.
+
+## A. Security Policy Simulator
+
+Allow users to test hypothetical policy modifications without changing active security policies.
+
+Display:
+
+- Existing policy.
+- Proposed policy.
+- Expected authorization differences.
+- Affected agents.
+- Potential security consequences.
+
+Use the deterministic policy engine where possible.
+
+## B. What-If Security Analysis
+
+Example:
+
+"What would happen if this child agent received payment permission?"
+
+Analyze the effective delegation chain and explain the consequences without actually granting permission.
+
+## C. Agent Behaviour Timeline
+
+Display chronological agent activities and correlate suspicious events where supported.
+
+## D. Incident Replay
+
+Replay stored synthetic events or eligible historical traces deterministically.
+
+Do not label an animation as a real replay unless it reconstructs the actual stored execution.
+
+## E. Evidence-Based Reports
+
+Provide exportable incident reports where the existing stack supports them.
+
+## F. Security Posture Overview
+
+Summarize measurable security weaknesses, missing controls, and improvement recommendations.
+
+## G. MCP Integration
+
+If the existing architecture supports MCP or can safely extend it, expose the protected security gateway through a genuine MCP integration.
+
+Every protected tool execution must still pass authorization.
+
+Do not call a REST endpoint an MCP server.
+
+Do not introduce an MCP integration merely for presentation value.
+
+If the deadline or implementation capacity is limited, prioritize the actual Sentinel agent, Security Arena, and evaluation over these advanced differentiators.
+
+---
+
+# 18. AUTHENTICATION AND ORGANIZATION SECURITY
+
+Preserve the existing Supabase integration and completed authentication work.
+
+Support, where already configured or safely implementable:
+
+- Email and password.
+- Email OTP.
+- Google OAuth.
+- GitHub OAuth.
+- Password recovery.
+- Optional MFA.
+- Secure session management.
+
+Keep Judge Demo Mode accessible without requiring account creation, using isolated synthetic data.
+
+Protect all live organization resources.
+
+Where compatible with existing functionality, preserve role separation:
+
+- Organization Owner.
+- Administrator.
+- Security Analyst.
+- Agent Developer.
+- Viewer.
+
+Enforce authorization on the backend, not merely through frontend visibility.
+
+Preserve Supabase RLS and existing ownership checks.
+
+Never expose service-role credentials or secret provider keys in frontend code.
+
+Do not assume Google OAuth, GitHub OAuth, Twilio, SMTP, or any external authentication provider is configured.
+
+Identify missing configuration precisely.
+
+Do not block core Sentinel implementation merely because an optional authentication provider is unavailable.
+
+Avoid unnecessary authentication changes while implementing Sentinel.
+
+---
+
+# 19. DATABASE, OBSERVABILITY AND AUDIT INTEGRITY
+
+Preserve the existing database schema unless a justified additive extension is required.
+
+Reuse existing entities and tables wherever possible.
+
+Relevant information may include:
+
+- Organizations.
+- Users and memberships.
+- Agents.
+- Agent identities.
+- Credential metadata.
+- Permissions.
+- Delegation relationships.
+- Policies.
+- Tool requests.
+- Authorization decisions.
+- Investigations.
+- Investigation steps.
+- Specialist findings.
+- Security incidents.
+- Approvals.
+- Audit events.
+
+Where schema changes are needed:
+
+- Use additive migrations.
+- Preserve existing records.
+- Apply appropriate constraints and indexes.
+- Maintain foreign-key relationships.
+- Preserve tenant isolation.
+- Preserve ownership checks.
+- Preserve and test RLS policies.
+
+Record appropriate observability fields:
+
+- Trace ID.
+- Investigation ID.
+- Actor.
+- Action.
+- Resource.
+- Decision.
+- Timestamp.
+- Evidence references.
+
+Never write passwords, full secrets, access tokens, or sensitive credential material into logs.
+
+Preserve existing audit capabilities.
+
+If tamper-evident verification is already supported, extend it appropriately.
+
+Do not claim cryptographic immutability unless the implementation actually provides it.
+
+---
+
+# 20. AUTOMATED TESTING, RED-TEAM VALIDATION AND EVALUATION
+
+The core system must be proven through reproducible tests.
+
+Use the existing test framework and actual backend interfaces.
+
+Do not replace real integration tests with fabricated success responses.
+
+## A. Autonomy tests
+
+Verify:
+
+- Initial investigation plan generation.
+- Structured action generation.
+- Dynamic tool selection.
+- Observation of actual tool outputs.
+- Evidence-based replanning.
+- Plan revision when evidence changes.
+- Goal-completion detection.
+- Safe termination.
+- Investigation cancellation.
+- Correct handling of insufficient evidence.
+
+At least one test must prove that changing an earlier tool result changes Sentinel's subsequent tool selection or plan.
+
+A static, predetermined tool sequence must fail this autonomy test.
+
+## B. Tool tests
+
+Verify:
+
+- Valid parameters.
+- Invalid parameters.
+- Unknown tool rejection.
+- Unauthorized tool rejection.
+- Actual backend invocation.
+- Output validation.
+- Tool timeout.
+- Tool failure.
+- Duplicate invocation protection.
+
+## C. Specialist tests
+
+Verify:
+
+- Structured specialist results.
+- Invalid specialist output.
+- Contradictory specialist results.
+- Specialist timeout.
+- Context isolation.
+- Bounded retries.
+- Failed specialist recovery.
+
+## D. Security tests
+
+Verify:
+
+- Unauthorized tool access.
+- Gateway denial.
+- Cross-tenant access attempts.
+- Ownership mismatches.
+- Expired credentials.
+- Revoked credentials.
+- Delegation privilege escalation.
+- Spending limit violations.
+- Approval expiry.
+- Approval replay.
+- Prompt injection.
+- Malicious tool output.
+- Unauthorized enforcement requests.
+- Emergency revocation controls.
+
+## E. Reliability tests
+
+Verify:
+
+- Gemini unavailable.
+- Database unavailable.
+- Tool failure.
+- Repeated tool failure.
+- Excessive planning loops.
+- Investigation timeout.
+- Cancellation.
+- Partial investigation recovery.
+- Duplicate execution attempts.
+
+## F. Evaluation measurements
+
+Measure actual executed results:
+
+- Investigation completion rate.
+- Successful tool execution rate.
+- Evidence completeness.
+- Replanning frequency.
+- Invalid tool-call rejection rate.
+- Security decision correctness.
+- Unauthorized action prevention.
+- Scenario pass rate.
+- False-positive and false-negative outcomes where a labelled dataset exists.
+- Average investigation duration.
+- Token usage and execution cost where measurable.
+
+Clearly distinguish:
+
+- Unit tests.
+- Integration tests.
+- Security tests.
+- Synthetic scenario evaluations.
+- Live provider-dependent tests.
+- Production measurements.
+
+Never invent benchmark results, accuracy percentages, pass rates, or security guarantees.
+
+Produce a test report showing actual execution status, failures, and limitations.
+
+---
+
+# 21. PERFORMANCE AND COST CONTROL
+
+The system should work on modest hardware and ordinary internet connections.
+
+Requirements:
+
+- Reuse existing dependencies.
+- Avoid unnecessary frameworks.
+- Use asynchronous execution where beneficial.
+- Avoid excessive LLM calls.
+- Avoid unnecessary background agents.
+- Use bounded context.
+- Use structured outputs.
+- Apply timeouts and rate limits.
+- Control specialist concurrency.
+- Track model and execution costs where measurable.
+- Keep provider configuration secure and modular where justified.
+
+Do not introduce expensive dependencies or additional AI providers without a clear technical need.
+
+The existing Gemini integration should remain the primary reasoning engine unless the project already has a well-designed provider abstraction.
+
+---
+
+# 22. VISUAL EXPERIENCE AND DESIGN QUALITY
+
+The final application must look like a serious, next-generation AI security platform.
+
+Preserve the existing application's visual identity and design language.
+
+Improve consistency and quality without replacing working layouts unnecessarily.
+
+Design direction:
+
+- Premium cybersecurity command centre.
+- Dark-first visual system.
+- Deep charcoal and midnight navy.
+- Restrained electric blue and cyan accents.
+- Clear green, amber, and red security states.
+- Modern typography.
+- Precise spacing.
+- Subtle, purposeful motion.
+- High-quality data visualization.
+- Strong information hierarchy.
+
+Requirements:
+
+- Responsive mobile, tablet, and desktop layouts.
+- Excellent Android browser experience.
+- Accessible components.
+- Clear navigation.
+- Useful empty states.
+- Meaningful loading states.
+- Actionable error messages.
+- Consistent spacing and typography.
+- No dead buttons.
+- No decorative controls that do nothing.
+- No fake live metrics.
+- No misleading charts.
+- No visual effects that interfere with usability.
+
+The landing page must communicate the product's purpose quickly.
+
+Do not sacrifice functionality, security, performance, or reliability for decoration.
+
+---
+
+# 23. IMPLEMENTATION ORDER AND PHASE GATES
+
+Work in the following order.
+
+Do not attempt to implement every advanced feature simultaneously.
+
+## PHASE 0 — PROJECT AUDIT AND CHECKPOINT
+
+- Inspect the latest project.
+- Map the architecture.
+- Verify existing functionality.
+- Identify reusable services.
+- Identify missing capabilities.
+- Record known limitations.
+- Create a recoverable checkpoint.
+
+**Gate:** Produce the audit before making implementation changes.
+
+## PHASE 1 — EXISTING ORCHESTRATOR AND PROVIDER INTEGRATION
+
+- Understand the current orchestrator.
+- Identify existing Gemini function-calling capabilities.
+- Reuse existing provider configuration.
+- Identify current tool registration and execution interfaces.
+- Preserve existing code wherever possible.
+
+**Gate:** Demonstrate that the existing provider and backend interfaces can support the required agent lifecycle, or clearly identify the missing capability.
+
+## PHASE 2 — GENUINE AUTONOMOUS INVESTIGATION LOOP
+
+- Implement structured planning.
+- Implement dynamic tool selection.
+- Implement schema validation.
+- Implement real tool execution.
+- Implement observation.
+- Implement evidence-based replanning.
+- Implement goal-completion detection.
+- Implement safe termination.
+
+**Gate:** Demonstrate a real multi-step investigation in which actual tool output changes the next selected action.
+
+## PHASE 3 — SECURITY TOOL INTEGRATION
+
+Connect Sentinel to existing:
+
+- Identity services.
+- Credential services.
+- Permission engine.
+- Delegation firewall.
+- Transaction controls.
+- Approval workflows.
+- Behaviour monitoring.
+- Threat analysis.
+- Audit infrastructure.
+- Report generation.
+
+**Gate:** Demonstrate actual backend tool execution, authorization enforcement, and evidence collection.
+
+## PHASE 4 — INVESTIGATION STATE AND MEMORY
+
+- Implement investigation persistence.
+- Store tool execution traces.
+- Store plan revisions.
+- Maintain evidence references.
+- Enforce tenant isolation.
+- Implement appropriate retention.
+
+**Gate:** Demonstrate that a completed investigation can be retrieved by its authorized owner without exposing another user's information.
+
+## PHASE 5 — SPECIALIST COORDINATION
+
+- Implement bounded specialists.
+- Apply isolated task context.
+- Validate findings.
+- Reconcile contradictory evidence.
+- Enforce specialist budgets and limits.
+
+**Gate:** Demonstrate at least one investigation where a specialist provides useful, evidence-backed information that Sentinel incorporates.
+
+## PHASE 6 — SECURITY AND RELIABILITY HARDENING
+
+- Validate gateway boundaries.
+- Test unauthorized actions.
+- Test prompt injection.
+- Test failure handling.
+- Test concurrency and duplicate protection.
+- Test cancellation and timeouts.
+
+**Gate:** Demonstrate that Sentinel cannot bypass existing backend authorization.
+
+## PHASE 7 — SECURITY ARENA
+
+- Extend the existing simulator.
+- Implement the ten scenarios.
+- Prioritize the four core end-to-end scenarios.
+- Connect scenarios to actual tools and enforcement.
+- Add reset and replay where supported.
+- Isolate synthetic data.
+
+**Gate:** Demonstrate repeatable scenario execution with real security decisions.
+
+## PHASE 8 — SENTINEL WORKSPACE AND DASHBOARD
+
+- Integrate the investigation interface.
+- Display plan revisions.
+- Display execution traces.
+- Display evidence.
+- Display actual backend status.
+- Improve relevant dashboard metrics.
+- Verify mobile responsiveness.
+
+**Gate:** Demonstrate the complete user-facing investigation flow.
+
+## PHASE 9 — DOCUMENTATION AND HACKATHON READINESS
+
+- Finalize architecture documentation.
+- Run evaluation tests.
+- Prepare reproducible demo instructions.
+- Prepare technical presentation material.
+- Verify setup and environment configuration.
+- Prepare final feature and limitation report.
+
+**Gate:** A judge must be able to understand and reproduce the core demonstration.
+
+## Phase execution rules
+
+After each phase:
+
+1. List changed files.
+2. Explain actual implementation.
+3. Run relevant tests.
+4. Inspect changed code.
+5. Check for regressions.
+6. Report test failures.
+7. Identify incomplete features.
+8. Preserve a recoverable checkpoint.
+
+Do not mark a phase complete because the application compiles or a page renders.
+
+A phase is complete only when its functional acceptance criteria have been demonstrated.
+
+If time or implementation capacity is limited, finish the core autonomous investigation and enforcement workflow before implementing optional advanced features.
+
+---
+
+# 24. DOCUMENTATION AND TECHNICAL SUBMISSION PACKAGE
+
+Update or create the following documentation:
+
+1. README.md
+2. SENTINEL_ARCHITECTURE.md
+3. SENTINEL_AGENT_SPEC.md
+4. SENTINEL_TOOL_REGISTRY.md
+5. SENTINEL_SECURITY_MODEL.md
+6. SENTINEL_TEST_REPORT.md
+7. SENTINEL_DEMO_GUIDE.md
+8. SENTINEL_CONFIGURATION.md
+9. Architecture diagram.
+10. Agent lifecycle diagram.
+11. Specialist coordination diagram where implemented.
+12. API and integration documentation where relevant.
+
+Document:
+
+- Actual architecture.
+- Existing components reused.
+- Newly implemented components.
+- Agent execution lifecycle.
+- Dynamic tool-selection model.
+- Observation and replanning.
+- Investigation persistence.
+- Specialist coordination.
+- Security boundaries.
+- Authentication requirements.
+- Environment configuration.
+- Test methodology.
+- Actual test results.
+- Known limitations.
+- Reproducible demonstration steps.
+
+Also prepare:
+
+- A clear problem statement.
+- Product innovation explanation.
+- Technical architecture explanation.
+- Security and enforcement explanation.
+- Evaluation methodology.
+- Implemented-versus-simulated feature matrix.
+- Three-minute presentation script.
+- Judge-friendly demonstration sequence.
+
+Never claim originality, implementation, security guarantees, or performance without supporting evidence.
+
+Clearly distinguish capabilities that existed before the hackathon from the new work completed during the hackathon.
+
+---
+
+# 25. HACKATHON DEMONSTRATION STRATEGY
+
+The judge should understand AgentVault's value quickly.
+
+The demonstration must prove both parts of the architecture:
+
+1. Sentinel genuinely investigates autonomously.
+2. AgentVault deterministically protects agent actions.
+
+## Recommended demonstration flow
+
+### Step 1 — Introduce the problem
+
+Show a registered autonomous shopping agent with limited permissions.
+
+Explain that autonomous agents can access tools and execute sensitive actions, creating a need for runtime security and governance.
+
+### Step 2 — Introduce a suspicious activity
+
+Show the agent attempting an unauthorized or excessive transaction.
+
+Use clearly labelled synthetic demo data.
+
+### Step 3 — Trigger Sentinel
+
+Submit a natural-language investigation request.
+
+Show Sentinel generating its initial investigation plan.
+
+### Step 4 — Demonstrate genuine autonomy
+
+Show:
+
+- Tool selection.
+- Actual tool execution.
+- Returned evidence.
+- Observation.
+- Plan revision.
+- Another tool selected because of the previous result.
+
+This is the most important proof that Sentinel is an actual agent rather than a chatbot or fixed workflow.
+
+### Step 5 — Demonstrate security enforcement
+
+Show the existing deterministic gateway evaluating the protected action.
+
+Display its actual ALLOW, DENY, or APPROVAL_REQUIRED result.
+
+### Step 6 — Demonstrate a legitimate action
+
+Show an authorized agent making an action within its permitted scope.
+
+Display the actual successful decision.
+
+### Step 7 — Show the investigation record
+
+Display:
+
+- Execution timeline.
+- Tool calls.
+- Evidence.
+- Risk assessment.
+- Gateway decision.
+- Audit events.
+- Final report.
+
+### Step 8 — Demonstrate repeatability
+
+Reset the synthetic scenario and execute it again.
+
+The demonstration must use genuine application flows and real enforcement code.
+
+Do not fake live activity or manually fabricate investigation results.
+
+---
+
+# 26. STRICT ACCEPTANCE CRITERIA
+
+Sentinel is not complete until the following are demonstrated.
+
+## Autonomous agent
+
+- [ ] It receives a genuine investigation objective.
+- [ ] It creates its own structured initial plan.
+- [ ] It dynamically selects an authorized tool.
+- [ ] It executes the tool through actual backend interfaces.
+- [ ] It observes the actual output.
+- [ ] Its next action depends on evidence.
+- [ ] It can revise its investigation plan.
+- [ ] It can perform a multi-step investigation.
+- [ ] It detects missing or contradictory evidence.
+- [ ] It can terminate safely.
+- [ ] It handles tool failures.
+- [ ] It maintains investigation state.
+
+## Security and enforcement
+
+- [ ] Existing security policies are preserved.
+- [ ] Existing gateway authorization remains authoritative.
+- [ ] Unauthorized tool requests are rejected.
+- [ ] Delegation boundaries are enforced.
+- [ ] Expired credentials are rejected.
+- [ ] Revoked credentials are rejected.
+- [ ] Transaction limits are enforced.
+- [ ] Approval expiry is enforced.
+- [ ] Replay protection works.
+- [ ] Prompt injection is treated as untrusted input.
+- [ ] Sentinel cannot bypass backend authorization.
+- [ ] Emergency actions retain existing authorization requirements.
+
+## Integration and product
+
+- [ ] Existing AgentVault functionality remains operational.
+- [ ] Existing Supabase integration is preserved.
+- [ ] Investigation records are persisted securely.
+- [ ] Specialist coordination works where implemented.
+- [ ] Security Arena scenarios are reproducible.
+- [ ] Judge Demo Mode is isolated and clearly labelled.
+- [ ] Live Mode enforces authentication and ownership.
+- [ ] Sentinel Workspace works on mobile and desktop.
+- [ ] No critical secrets are exposed.
+
+## Testing and documentation
+
+- [ ] Autonomy tests execute successfully.
+- [ ] Tool tests execute successfully.
+- [ ] Security tests execute successfully.
+- [ ] Reliability tests execute successfully.
+- [ ] Scenario evaluation results are available.
+- [ ] Documentation reflects actual functionality.
+- [ ] Known limitations are disclosed.
+- [ ] Demo instructions are reproducible.
+
+If any criterion fails, report it honestly. Do not mark the product complete based on appearance or partial functionality.
+
+---
+
+# 27. FINAL EXECUTION INSTRUCTIONS
+
+Start by inspecting the latest AgentVault project.
+
+Do not begin by rewriting the frontend.
+
+Do not replace existing services.
+
+Do not create duplicate architecture.
+
+Produce the Phase 0 audit first.
+
+Then proceed with the implementation in the defined phase order.
+
+Prioritize:
+
+1. A genuine autonomous Sentinel investigation loop.
+2. Dynamic tool calling through actual backend services.
+3. Evidence-based observation and replanning.
+4. Deterministic security enforcement.
+5. Reliable investigation state and traceability.
+6. A convincing Security Arena.
+7. Automated evaluation.
+8. A polished Sentinel Workspace.
+9. Documentation and hackathon readiness.
+
+If a required provider, secret, integration, permission, or deployment capability is unavailable:
+
+- Identify the exact blocker.
+- Explain which feature it affects.
+- Implement everything that can safely work without it.
+- Document the required configuration.
+- Do not invent a successful integration.
+
+If an operation risks existing data, authentication, database integrity, production security, or deployment, stop that operation and request approval.
+
+Do not automatically deploy.
+
+Do not stop after producing a plan when safe implementation is possible.
+
+Do not claim completion without functional evidence.
+
+## FINAL REPORT REQUIREMENTS
+
+At the end of the implementation, provide:
+
+1. Executive implementation summary.
+2. Phase-by-phase completion status.
+3. Actual architecture changes.
+4. Files modified and created.
+5. Existing functionality preserved.
+6. New Sentinel capabilities implemented.
+7. Tool integration status.
+8. Specialist coordination status.
+9. Security verification results.
+10. Automated test results.
+11. Security Arena scenario results.
+12. Actual performance and cost measurements where available.
+13. Remaining limitations and blockers.
+14. Configuration requirements.
+15. Exact instructions for running the live Sentinel demonstration.
+16. Exact instructions for running the Judge Demo.
+17. Deployment status, without claiming deployment unless performed and verified.
+18. Final hackathon-readiness assessment.
+
+Clearly classify every major capability as:
+
+- IMPLEMENTED AND TESTED
+- IMPLEMENTED BUT NOT FULLY VERIFIED
+- PARTIALLY IMPLEMENTED
+- SIMULATED
+- NOT IMPLEMENTED
+- BLOCKED BY CONFIGURATION
+
+Never present a planned or simulated capability as a working production feature.
+
+---
+
+# THE STANDARD
+
+We are not trying to build the application with the largest number of features.
+
+We are trying to build the most technically convincing, useful, reliable, secure, and demonstrable AI security agent possible.
+
+AgentVault must prove that it can protect autonomous AI systems through the combination of:
+
+**AUTONOMOUS INTELLIGENCE + REAL TOOL EXECUTION + EVIDENCE-BASED INVESTIGATION + DETERMINISTIC ENFORCEMENT + VERIFIABLE AUDITABILITY.**
+
+Sentinel must genuinely investigate.
+
+AgentVault must genuinely enforce.
+
+The existing project must remain intact.
+
+Build AgentVault to that standard.
+
+**BEGIN WITH PHASE 0: INSPECT THE LATEST PROJECT AND PRODUCE THE AUDIT. THEN PROCEED WITH SAFE, TESTABLE IMPLEMENTATION.**
+
+END OF MASTER BUILD DIRECTIVE.

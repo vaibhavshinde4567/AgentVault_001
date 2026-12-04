@@ -1,0 +1,23 @@
+# AgentVault Implementation Progress
+
+- **Current Phase**: Stage 1–16 + Hackathon Elevation Directive Complete (Verified & Hardened)
+- **Completed Requirements**:
+  - **Stage 1–3**: Threat model (`docs/THREAT_MODEL.md`), agent spec (`docs/AGENT_SPEC.md`), architecture (`docs/ARCHITECTURE.md`), clean config (`.env.example`, `.gitignore`, `metadata.json`, `index.html`).
+  - **Stage 4–12**: Live Node.js + Express + `node:sqlite` (`WAL`, foreign keys, `BEGIN IMMEDIATE`) security & governance runtime (`server.ts`, `server/`):
+    - `identityService.ts`: Owner scrypt auth, `avk_live_*` HMAC-SHA256 hashed credentials, short-lived scoped JWTs, key rotation (`token_version`), lifecycle state machine.
+    - `policyService.ts`: Deterministic default-deny policy engine, explicit `DENY > ALLOW`, wildcard rejection, versioned policy publishing.
+    - `delegationService.ts`: Literal intersection (`parent ∩ delegated ∩ child_task`), bounded depth (`<= 3`), minimum expiry clamping, cascading kill switch (`revokeAgentCascade`).
+    - `gatewayService.ts` + `toolRegistry.ts`: Single mandatory Runtime Security Gateway (`POST /v1/gateway/invoke`), strict JSON schema (`additionalProperties: false`), SSRF/path/injection rejection, secret redaction.
+    - `transactionService.ts`: Trusted server-side cart recomputation, `BEGIN IMMEDIATE` atomic spend reservation, per-tx/daily/monthly limits, idempotency keys, SHA-256 canonical approval payload hashing.
+    - `riskService.ts`, `monitoringService.ts`, `auditService.ts`: Deterministic risk flags, alert tracking, append-only SHA-256 hash-chained audit ledger with full chain recomputation (`verifyAuditHashChain`, `GET /v1/audit/verify`).
+    - `securityLabService.ts` + `supabaseStatus.ts`: Live Security Lab backend scenario runner (`POST /v1/lab/scenarios/:scenarioId`, `POST /v1/lab/reset`), `GET /v1/system/health`, and PostgreSQL/RLS schema migration (`supabase/migrations/0001_agentvault_schema_and_rls.sql`).
+    - `orchestratorService.ts` + `geminiAdapter.ts`: Bounded orchestrator (`max_steps`, `max_tool_calls`) and non-authoritative `@google/genai` planner/summarizer with deterministic fallback.
+  - **Stage 13 & Product Elevation**: Complete 9-view midnight-ops dark security control plane (`Dashboard`, `Live Security Lab`, `Agent Management`, `Permission Centre`, `Delegation`, `Transaction Security`, `Runtime Monitor`, `Audit Centre`, `Settings`), including the 9-stage `LifecycleVisualizer`, 3-minute guided judge walkthrough, verdict/reason visualizations, delegation ancestry tree, spend utilization gauges, SHA-256 ledger proof panel, and honest Supabase readiness panel.
+  - **Stage 14**: MCP JSON-RPC 2.0 server (`POST /mcp`) routing all `tools/call` traffic exclusively through `invokeToolThroughGateway`, plus quota-bounded Olostep connector.
+  - **Stage 15–16**: Python FastAPI + SQLAlchemy + Alembic + MCP reference codebase (`services/api/`), full documentation suite (`docs/*.md`, `README.md`, `LICENSE`, `infra/docker-compose.yml`, `.github/workflows/ci.yml`), automated tests (`T1`–`T12` + Live Security Lab `A`–`F` + Audit tamper detection), Playwright E2E verification, and final report (`AGENTVAULT_FINAL_IMPLEMENTATION_REPORT.md`).
+- **Tests Executed**:
+  - `npx --yes tsx --test tests/unit/policy_delegation.test.ts tests/security/gateway_security.test.ts` -> **12 / 12 passed**.
+  - `python3 -m unittest services/api/tests/test_policy_engine.py` -> **3 / 3 passed**; `python3 -m compileall -q services/api/app` -> **passed**.
+  - `compile_applet` & `lint_applet` (`tsc --noEmit`) -> **passed**.
+  - `playwright-cli` browser verification across desktop (`1440x900`) and mobile (`390x844`) -> **passed** (`0` console errors, `0` horizontal overflow).
+- **Database & Supabase Status**: Active runtime uses local SQLite WAL persistence. Target Supabase project (`https://ajesphfwjbhsmtyjuppv.supabase.co`) migration/RLS SQL is authored (`supabase/migrations/0001_agentvault_schema_and_rls.sql`) and server health honestly reports `awaiting_server_credentials` until `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, and `SUPABASE_DB_URL` are provisioned server-side.
