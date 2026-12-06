@@ -106,7 +106,7 @@ A request is checked in sequence: credential validation, schema and SSRF checks,
 
 **Requirements:** Git and Node.js `>= 22.18.0`. Check the installed Node version in a terminal with `node -v`. Install Node.js from [nodejs.org](https://nodejs.org/) if needed, then open a new terminal.
 
-Local mode uses SQLite and does not require Supabase, Gemini, or other API keys. The `.env` file is optional for a basic local run; copying the template is recommended if you want to configure optional integrations.
+Local mode uses SQLite and does not require Supabase, Gemini, or other API keys.
 
 #### Windows (PowerShell)
 
@@ -132,28 +132,40 @@ When the server is ready, open [http://localhost:3000](http://localhost:3000) in
 
 ### Environment variables
 
-Edit the `.env` file in the project folder to enable optional integrations or set production secrets. For local demo mode, leave optional values blank. Never commit `.env` or share secret values. Only `VITE_*` variables are exposed to the browser bundle; the rest are server-side.
+Edit `.env` with the values you want to enable. Keep all credentials server-side and never commit `.env`. Only `VITE_*` variables are exposed to the browser bundle.
 
-| Variable | Required? | Purpose |
-|---|---|---|
-| `PORT` | No | Server port; defaults to `3000`. |
-| `APP_URL` | Production / OAuth | Canonical app origin used for OAuth and recovery redirects. |
-| `SESSION_SECRET` | Recommended; production | HMAC-SHA256 signing secret for sessions and related tokens. Set a strong value in production. |
-| `AGENTVAULT_STRICT_PROD_ENV` | No | Set to `true` to make a missing or weak `SESSION_SECRET` fatal at production startup. |
-| `AGENTVAULT_VAULT_KEY` | Production vault | Master secret for vault encryption. Must be at least 32 characters for production vault operations. Do not rotate without re-encrypting existing vault records. |
-| `CRON_SECRET` | No | Protects scheduled patrol requests. |
-| `AGENTVAULT_SQLITE_PATH` | No | Local SQLite database path; defaults to `./data/agentvault.db`. |
-| `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, `SUPABASE_DB_URL` | No | Optional Supabase Auth and PostgreSQL configuration. Apply migrations `0001`–`0006` when using this backend. Keep the service-role key server-side. |
-| `GEMINI_API_KEY` | No | Enables Gemini-backed Sentinel and assistant behavior; deterministic behavior is used when not configured. |
-| `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET` | No | Optional direct Google OAuth credentials. |
-| `GITHUB_OAUTH_CLIENT_ID`, `GITHUB_OAUTH_CLIENT_SECRET` | No | Optional GitHub OAuth credentials. |
-| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM` | No | Optional SMTP email delivery for OTP and recovery messages. |
-| `RESEND_API_KEY`, `RESEND_FROM` | No | Optional Resend email delivery configuration. |
-| `DEV_MAILBOX_ENABLED` | Local development | Enables the development mail sink outside production; it is disabled in production. |
-| `FREE_SMS_WEBHOOK_URL`, `FREE_SMS_WEBHOOK_TOKEN`, `TEXTBELT_API_KEY` | No | Optional SMS OTP delivery configuration. |
-| `OLOSTEP_API_KEY` | No | Optional key for Olostep-backed public web search/scrape integrations where configured. |
-| `PRIVATE_JUDGE_ENABLED` | No | Optional private judging environment flag; keep disabled for ordinary public deployments. |
-| `VITE_WALKTHROUGH_VIDEO_URL` | No | Optional public video URL shown by the Demo Center. |
+| Variable | Purpose |
+|---|---|
+| `PORT` | Listening port for the Express and Vite server; defaults to `3000`. |
+| `APP_URL` | Canonical public origin used to construct OAuth and password-reset callback URLs. |
+| `SESSION_SECRET` | HMAC-SHA256 signing secret for owner sessions, agent tokens, OAuth state, and OTP hashes. Recommended length is at least 32 characters. |
+| `AGENTVAULT_STRICT_PROD_ENV` | Set to `true` to make weak or missing `SESSION_SECRET` configuration fatal in production. |
+| `AGENTVAULT_VAULT_KEY` | Master server secret used to derive per-record HKDF-SHA256 keys for AES-256-GCM vault encryption. Use at least 32 characters in production. |
+| `CRON_SECRET` | Shared secret protecting scheduled patrol requests sent through the cron endpoint. |
+| `AGENTVAULT_SQLITE_PATH` | Filesystem path for the local SQLite database and test runtime; defaults to `./data/agentvault.db`. |
+| `SUPABASE_URL` | Supabase project API URL for PostgreSQL persistence and Auth. |
+| `SUPABASE_ANON_KEY` | Supabase public/anonymous API key for client-facing Supabase operations. |
+| `SUPABASE_SERVICE_ROLE_KEY` | Server-only Supabase service-role key used for privileged backend operations; never expose it to the browser. |
+| `SUPABASE_DB_URL` | Direct PostgreSQL connection URL used by setup scripts and the Supabase database integration. |
+| `GEMINI_API_KEY` | Server-side API key for Gemini-backed Sentinel and assistant features. The application uses deterministic behavior when unavailable. |
+| `GOOGLE_OAUTH_CLIENT_ID` | Direct Google OAuth application client ID. |
+| `GOOGLE_OAUTH_CLIENT_SECRET` | Direct Google OAuth application client secret. |
+| `GITHUB_OAUTH_CLIENT_ID` | Direct GitHub OAuth application client ID. |
+| `GITHUB_OAUTH_CLIENT_SECRET` | Direct GitHub OAuth application client secret. |
+| `SMTP_HOST` | SMTP server hostname for email OTP and recovery delivery. |
+| `SMTP_PORT` | SMTP server port. |
+| `SMTP_USER` | SMTP account username. |
+| `SMTP_PASS` | SMTP account password or app password. |
+| `SMTP_FROM` | Sender address used for SMTP email delivery. |
+| `RESEND_API_KEY` | Resend API key for email OTP and recovery delivery. |
+| `RESEND_FROM` | Sender address used for Resend email delivery. |
+| `DEV_MAILBOX_ENABLED` | Enables the local development mail sink outside production for OTP and recovery links. |
+| `FREE_SMS_WEBHOOK_URL` | Webhook URL used to deliver SMS OTP messages through a compatible service. |
+| `FREE_SMS_WEBHOOK_TOKEN` | Authentication token for the free-SMS webhook integration. |
+| `TEXTBELT_API_KEY` | API key for Textbelt SMS OTP delivery. |
+| `OLOSTEP_API_KEY` | **Important integration:** API key for Olostep-backed public web search and scrape capabilities used by supported research features. |
+| `PRIVATE_JUDGE_ENABLED` | Enables the private judging environment integration when configured by the deployment. |
+| `VITE_WALKTHROUGH_VIDEO_URL` | Public walkthrough video URL shown in the Demo Center. |
 
 ### Optional Supabase setup
 
