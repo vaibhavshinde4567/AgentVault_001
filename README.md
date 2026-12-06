@@ -1,28 +1,61 @@
-# AgentVault
+<div align="center">
+
+# 🛡️ AgentVault
 
 **Trust Every Agent. Control Every Action.**
 
-> *"AgentVault is the safe vault for your digital life — and the only way an AI agent ever touches it."*
+[![🚀 Live Demo](https://img.shields.io/badge/%F0%9F%9A%80-Live%20Demo-2563eb?style=for-the-badge)](YOUR_DEMO_LINK)
 
-AgentVault combines an encrypted **Personal Vault** and **Security Checkup** you can use even with zero AI agents, alongside a deterministic **Runtime Security Gateway**, **Vault Proxy**, **Plain-English Rule Compiler**, **Sentinel 2.0 Autonomous Investigator**, and **Global Sentinel Assistant** for controlling AI agents safely.
+</div>
 
----
+AgentVault combines an encrypted personal vault with a runtime security gateway for AI-agent actions. It provides a useful vault and security checkup even without agents, and policy checks, approval gates, and audit records when agents are used.
 
-## Core Capabilities
+## The Problem
 
-- **Encrypted Personal Vault (Zero Agents Required)**: Store logins, Wi-Fi keys, IDs, insurance policies, receipts, and encrypted attachments under per-record AES-256-GCM encryption (`AGENTVAULT_VAULT_KEY` -> HKDF-SHA256 + unique 96-bit nonces + associated authenticated data). Secrets are masked by default, reveal requires recent step-up re-authentication (`Cache-Control: no-store`), and every access writes to the tamper-evident audit ledger. Includes in-app expiry reminders.
-- **Local Security Checkup & 1-Tap Fixes**: Detects weak or reused vault passwords locally using HMAC-SHA256 comparisons (secrets are never sent to third-party breach APIs), plus broad grants, expired credentials, and missing MFA — each paired with a real one-tap fix endpoint.
-- **Vault Proxy (`vault_use_credential`)**: Agents request server-side brokered use of a credential through the Runtime Security Gateway. The server decrypts transiently in memory, executes the brokered verification, scrubs outputs, and never exposes the plaintext secret in agent responses, MCP replies, logs, or audit records.
-- **Plain-English Rule Compiler**: Type rules in everyday sentences (`"Never spend over ₹500"`, `"Allow Gmail vault use for 1 hour"`, `"Require approval for payment over ₹200"`), preview the exact compiled policy constraints, and save versioned rules — wildcards and unrestricted grants fail closed with `UNPARSEABLE_RULE`.
-- **Single Mandatory Runtime Security Gateway**: Every REST (`POST /v1/gateway/invoke`), Orchestrator, Security Lab, Vault Proxy, and MCP (`POST /mcp`) tool call routes through one default-deny policy enforcement point (`invokeToolThroughGateway`) with strict schema validation, SSRF guards, spend caps, idempotency keys, and payload-hash-bound approvals.
-- **Emergency Panic Button (`STOP ALL`)**: One confirmed action triggers the kill switch across all your active agents, invalidates credentials, cascades revocation to delegations, cancels pending approvals, and marks vault secrets `rotate recommended`.
-- **Human-Readable Activity Receipts with Tested Undo**: Plain-English summary of every agent action (`"ProductResearch read product listings..."`) with real Undo support where reversible (`delegation` revocation, `approval` cancellation) and honest `"Can't be undone"` labels elsewhere.
-- **Sentinel 2.0 & Global Sentinel Assistant**: Bounded multi-step security investigations and a persistent natural-language security assistant with single-use SHA-256 payload-hash-bound confirmations and PDF agent reports. Falls back cleanly to deterministic security logic when `GEMINI_API_KEY` is unset.
-- **Isolated Demo Mode**: Explore realistic workflows, 10 Sentinel scenarios, and 7 Live Security Lab attacks (including Scenario G: Live Vault Exfiltration Blocked) inside an isolated workspace (`usr_alex`) with one-click reset.
+AI agents can act on our behalf, but giving them raw passwords or broad credentials creates risk. A compromised prompt, excessive permission, or unintended action can expose information or trigger changes that are difficult to investigate afterward.
 
----
+## The Solution
 
-## Architecture Overview
+AgentVault brokers agent actions through a default-deny Runtime Security Gateway. Credentials stay in a personal vault, and supported requests are checked against validation, policies, delegation scope, spend limits, and approvals before execution. Decisions are recorded in an auditable ledger.
+
+The personal vault and local security checkup are useful without connecting any agents.
+
+## Screenshots
+
+| Home | My Vault |
+|---|---|
+| ![AgentVault home screen](docs/screenshots/home-desktop.png) | ![AgentVault vault screen](docs/screenshots/vault-desktop.png) |
+
+| Activity | Assistant |
+|---|---|
+| ![AgentVault activity screen](docs/screenshots/activity-desktop.png) | ![AgentVault assistant screen](docs/screenshots/assistant-desktop.png) |
+
+**Mobile:** ![AgentVault security screen on mobile](docs/screenshots/security-mobile.png)
+
+## Try It in 60 Seconds
+
+1. Open the app and click **Launch Demo** to enter the isolated demo workspace.
+2. Open **Security Lab** and run **Scenario G — Vault Exfiltration Blocked**.
+3. Open **Activity** to review the recorded decision and receipt.
+4. Press **STOP ALL** and confirm to revoke active agents and cancel pending approvals.
+
+## Key Features
+
+| Feature | What it does |
+|---|---|
+| Encrypted Personal Vault | Stores vault records using per-record AES-256-GCM encryption with server-side HKDF-SHA256 key derivation. Secrets are masked by default and revealing one requires step-up re-authentication. |
+| Local Security Checkup | Checks stored passwords locally using HMAC-SHA256 comparisons and identifies weak or reused credentials and other configured security findings. |
+| Runtime Security Gateway | Applies default-deny policy enforcement, request validation, delegation scope checks, spend limits, and approval requirements to supported agent actions. |
+| Vault Proxy | Brokers credential use server-side so the agent does not receive the plaintext credential. |
+| Plain-English Rule Compiler | Converts supported natural-language rules into previewable, versioned policies; unsupported or ambiguous rules fail closed. |
+| Sentinel and Assistant | Supports bounded security investigations and assistant workflows, with deterministic behavior when Gemini is not configured. |
+| STOP ALL | Revokes active agents and delegations, cancels pending approvals, and flags vault items for rotation. |
+| Activity Receipts | Records human-readable action results and supports Undo for actions that are reversible. |
+| Isolated Demo Workspace | Provides a resettable workspace for exploring the app and Security Lab scenarios. |
+
+## How It Works
+
+A request is checked in sequence: credential validation, schema and SSRF checks, default-deny policy evaluation, delegation scope intersection, spend and approval checks, tool execution, and audit recording. A failed check blocks the request.
 
 ```text
 +-----------------------------------------------------------------------+
@@ -56,193 +89,82 @@ AgentVault combines an encrypted **Personal Vault** and **Security Checkup** you
 +-----------------------------+               +-----------------------------+
 ```
 
----
+## Tech Stack
 
-## Tech Stack & Requirements
+| Layer | Technology |
+|---|---|
+| Runtime | Node.js `>= 22.18.0` |
+| Backend | Express 4, TypeScript, `node:crypto` |
+| Frontend | React 19, Vite 8, Tailwind CSS v4, Lucide Icons |
+| Database | Local `node:sqlite` in WAL mode by default; optional Supabase PostgreSQL and Auth |
+| Optional AI | Google Gemini through a server-side `GEMINI_API_KEY`; deterministic fallback when unset |
+| Reference stack | Python FastAPI and SQLAlchemy under `services/api/` (not the live Node runtime) |
 
-- **Runtime**: Node.js `>= 22.18.0` (verified on Linux with `v22.23.5` and `npm 10.9.9` — required for `node:sqlite` and native TypeScript type-stripping on `server.ts`)
-- **Backend**: Express 4, TypeScript, `node:crypto`, `@google/genai` (optional), `nodemailer` (optional)
-- **Frontend**: React 19, Vite 8, Tailwind CSS v4, Lucide Icons
-- **Database**: Local `node:sqlite` (WAL mode) by default; optional Supabase PostgreSQL (`supabase/migrations/0001..0005`)
-- **Optional Python Reference**: FastAPI + SQLAlchemy (`services/api/`, not the live Node runtime)
+## Quick Start
 
-Check your Node.js version first:
-
-```bash
-node -v
-```
-
----
-
-## Option A: Zero-Config Local Mode (SQLite, Fastest Start)
-
-Run AgentVault completely locally with zero cloud accounts, databases, or API keys:
-
-### macOS / Linux
+Local mode requires no cloud account or API key. Use Node.js `>= 22.18.0`.
 
 ```bash
-git clone <your-repo-url>
-cd agentvault
+git clone https://github.com/vaibhavshinde4567/AgentVault_001.git
+cd AgentVault_001
 npm install
 cp .env.example .env
 npm run dev
 ```
 
-### Windows (PowerShell)
+On Windows PowerShell, replace the copy command with `Copy-Item .env.example .env`. Open [http://localhost:3000](http://localhost:3000), then sign up or click **Launch Demo**. In local non-production mode, email OTP and recovery links are available through the development mail sink and server logs when live email delivery is not configured.
 
-```powershell
-git clone <your-repo-url>
-Set-Location agentvault
-npm install
-Copy-Item .env.example .env
-npm run dev
-```
+### Optional Supabase
 
-Open **`http://localhost:3000`**.
-- **Sign up** with a new personal account (email OTP and password-reset links appear in the built-in non-production Dev Mail Sink and server logs when SMTP/Resend are unset), **or** click **Launch Demo** to enter the isolated demo workspace immediately.
+For Supabase persistence and Auth, configure the Supabase variables in `.env` and apply migrations `0001` through `0006` in order. Run `node scripts/setup-supabase.mjs` (requires `psql`) or apply the SQL files in `supabase/migrations/` through the Supabase SQL Editor. Configure the Auth site and redirect URLs for your app origin, then run `npm run dev`.
 
-> **Important Note on OS Verification**: Linux clean-install, lint, tests, build, and runtime smoke verification were executed directly. Windows PowerShell and macOS commands follow standard platform syntax and are tracked in CI (`ubuntu-latest`, `windows-latest`, `macos-latest`), not directly run inside this Linux build host.
+## Security Model
 
----
+- **Gateway:** Default-deny decisions, explicit-deny precedence, expiry checks, delegation scope intersection, payload-hash-bound approvals, and fail-closed behavior on database errors.
+- **Vault encryption:** Per-record HKDF-SHA256 key derivation and AES-256-GCM with fresh 96-bit nonces. Associated data binds the encrypted item to its item and owner IDs. Encryption is server-side envelope encryption, not client-side zero-knowledge encryption.
+- **Session signing:** `SESSION_SECRET` is the canonical signing secret. In production, a missing or weak secret is fatal only when `AGENTVAULT_STRICT_PROD_ENV=true`; otherwise the server warns and uses an ephemeral or Supabase-service-role-derived fallback. Set a strong secret explicitly in production.
+- **Vault key:** `AGENTVAULT_VAULT_KEY` must be at least 32 characters for production vault operations; otherwise those operations refuse to run.
+- **Audit:** Security decisions are appended to a SHA-256 hash-chained ledger, which can be checked through the audit verification endpoint.
 
-## Option B: Bring-Your-Own-Supabase Mode (PostgreSQL + Supabase Auth)
+See [SECURITY.md](docs/SECURITY.md) and [THREAT_MODEL.md](docs/THREAT_MODEL.md) for boundaries and details.
 
-Connect your own independent Supabase project without relying on any external shared backend:
-
-1. **Create a Supabase project** in the Supabase Dashboard (`https://supabase.com/dashboard`).
-2. **Apply ordered SQL migrations** (`0001` through `0005` in `supabase/migrations/`):
-   - Copy `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, and `SUPABASE_DB_URL` into `.env`.
-   - If you have `psql` installed, run:
-     ```bash
-     node scripts/setup-supabase.mjs
-     ```
-   - Or run each SQL file in order inside the **Supabase SQL Editor**:
-     1. `supabase/migrations/0001_agentvault_schema_and_rls.sql`
-     2. `supabase/migrations/0002_auth_rbac_mfa_rls.sql`
-     3. `supabase/migrations/0003_sentinel_2_schema_and_rls.sql`
-     4. `supabase/migrations/0004_private_judge_environment.sql`
-     5. `supabase/migrations/0005_vault_and_protection.sql`
-3. **Configure Supabase Auth URLs**:
-   - In **Authentication -> URL Configuration**, set **Site URL** to `http://localhost:3000` (or your production URL).
-   - Add `http://localhost:3000/auth/callback` (and your production `/auth/callback`) to **Redirect URLs**.
-   - Enable the **Email** auth provider.
-4. **Optional Google Sign-In**:
-   - Either set `GOOGLE_OAUTH_CLIENT_ID` and `GOOGLE_OAUTH_CLIENT_SECRET` in `.env` (Direct Google OAuth, callback `${APP_URL}/auth/callback`), **or** leave those blank and enable Google inside Supabase Auth (`https://<your-project>.supabase.co/auth/v1/callback`).
-   - When neither is configured, the Google Sign-In button stays clearly disabled and Email & Password / Email OTP / TOTP continue working.
-5. **Start AgentVault**:
-   ```bash
-   npm run dev
-   ```
-
----
-
-## Production Build & Local Production Start
-
-In production (`NODE_ENV=production`), AgentVault **fails closed** on startup if `AGENTVAULT_JWT_SECRET` is missing/weak, and disables Personal Vault operations if `AGENTVAULT_VAULT_KEY` is under 32 characters.
-
-### macOS / Linux
+## Testing
 
 ```bash
-npm run build
-export NODE_ENV=production
-export APP_URL="http://localhost:3000"
-export AGENTVAULT_JWT_SECRET="$(openssl rand -hex 32)"
-export AGENTVAULT_VAULT_KEY="$(openssl rand -hex 32)"
-npm start
+npm run lint    # TypeScript type-check
+npm test        # Automated unit and security regression tests
+npm run build   # Production frontend build
 ```
-
-### Windows (PowerShell)
-
-```powershell
-npm run build
-$env:NODE_ENV="production"
-$env:APP_URL="http://localhost:3000"
-$env:AGENTVAULT_JWT_SECRET=-join ((1..32) | ForEach-Object { "{0:x2}" -f (Get-Random -Maximum 256) })
-$env:AGENTVAULT_VAULT_KEY=-join ((1..32) | ForEach-Object { "{0:x2}" -f (Get-Random -Maximum 256) })
-npm start
-```
-
-Verify server health:
-
-```bash
-curl http://localhost:3000/health
-```
-
----
-
-## Environment Variables Reference
-
-All server-side secrets live strictly in `.env`. Only `VITE_*` variables are exposed to the browser bundle. See [`.env.example`](.env.example) for full notes.
-
-| Variable | Required | Exposure | Purpose |
-|---|---|---|---|
-| `PORT` | No | Server | Listening port (defaults to `3000`) |
-| `APP_URL` | Prod | Server | Canonical public origin for OAuth & reset redirects |
-| `AGENTVAULT_JWT_SECRET` | Prod (`>=32` chars) | Server | HMAC-SHA256 signing key for owner/agent JWTs & OTP hashes |
-| `AGENTVAULT_VAULT_KEY` | Prod (`>=32` chars) | Server | Master secret for HKDF-SHA256 + AES-256-GCM Personal Vault encryption |
-| `AGENTVAULT_SQLITE_PATH` | No | Server | SQLite WAL file path (default `./data/agentvault.db`) |
-| `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, `SUPABASE_DB_URL` | No | Server | Optional BYO Supabase Auth + PostgreSQL backend |
-| `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET` | No | Server | Optional direct Google OAuth credentials |
-| `GITHUB_OAUTH_CLIENT_ID`, `GITHUB_OAUTH_CLIENT_SECRET` | No | Server | Optional GitHub OAuth credentials |
-| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM` / `RESEND_API_KEY` | No | Server | Optional live email OTP & recovery delivery |
-| `DEV_MAILBOX_ENABLED` | No | Server | Local non-production mail sink (`true` by default outside `production`) |
-| `FREE_SMS_WEBHOOK_URL`, `FREE_SMS_WEBHOOK_TOKEN`, `TEXTBELT_API_KEY` | No | Server | Optional webhook SMS OTP delivery |
-| `GEMINI_API_KEY` | No | Server | Optional Gemini API key for Assistant & Sentinel synthesis (deterministic fallback when unset) |
-| `OLOSTEP_API_KEY` | No | Server | Optional public web search/scrape API key (quota-guarded) |
-| `PRIVATE_JUDGE_ENABLED` | No (`false`) | Server | Keep `false` on public self-hosted deployments |
-| `VITE_WALKTHROUGH_VIDEO_URL` | No | Browser | Optional public YouTube or `.mp4` walkthrough URL in Demo Center |
-
----
-
-## Verification & Testing
-
-```bash
-# TypeScript type-check (server, client, and tests)
-npm run lint
-
-# Full automated unit & security regression suite (13 suites, 51 tests)
-npm test
-
-# Production Vite client bundle
-npm run build
-```
-
----
-
-## Security Model Summary
-
-- **Gateway Enforcement**: Default `DENY`, explicit `DENY` precedence, expired rule/credential checks, delegation scope intersection (`parent ∩ delegated ∩ task_scope`, depth `<= 3`, expiry clamped), canonical SHA-256 payload-hash approval binding, atomic spend ledger reservation (`BEGIN IMMEDIATE`), and fail-closed DB error handling.
-- **Personal Vault Cryptography**: Per-record HKDF-SHA256 keys derived from `AGENTVAULT_VAULT_KEY`, AES-256-GCM with fresh random 96-bit nonces and `itemId:ownerId` AAD. Server-side envelope encryption (not end-to-end client zero-knowledge so Vault Proxy & Security Checkup can run safely server-side — see [`docs/SECURITY.md`](docs/SECURITY.md)).
-- **Audit Integrity**: Every security, auth, vault, approval, plain-rule, and panic decision appends to a SHA-256 hash-chained ledger (`GET /v1/audit/verify`).
-
----
 
 ## Troubleshooting
 
-- **Node version error on startup**: AgentVault uses `node:sqlite` (`DatabaseSync`) and native `.ts` type-stripping, requiring **Node.js `>= 22.18.0`**. Upgrade Node (`nvm install 22` or download Node 22 LTS).
-- **`AGENTVAULT_VAULT_KEY` / `AGENTVAULT_JWT_SECRET` error in production**: Set 32+ character random values in your environment (`openssl rand -hex 32`). Placeholder strings like `REPLACE_WITH_...` or `MY_GEMINI_API_KEY` are rejected at startup.
-- **Email OTP / Password Reset links in local mode**: Look for the **Dev Mail Sink** inside the Auth Portal or check server console logs (disabled automatically when `NODE_ENV=production`).
-- **Google Sign-In shows disabled / "app blocked"**: If unconfigured, configure Google OAuth credentials with `${APP_URL}/auth/callback` (direct mode) or `https://<your-project>.supabase.co/auth/v1/callback` (Supabase mode). Ensure your OAuth consent screen adds test users while in Testing status.
+| Issue | What to check |
+|---|---|
+| Node version error | Install Node.js `>= 22.18.0`; `node:sqlite` and native TypeScript execution require it. |
+| Production session configuration warning | Set a strong `SESSION_SECRET`. A weak value is fatal only when `AGENTVAULT_STRICT_PROD_ENV=true`. |
+| Vault operations unavailable in production | Configure `AGENTVAULT_VAULT_KEY` with at least 32 characters. |
+| Local OTP or reset link not visible | Check the development mail sink or server logs; the sink is disabled in production. |
+| Google Sign-In unavailable | Configure direct Google OAuth credentials or enable Google in Supabase Auth and set the matching callback URLs. |
 
----
+## Documentation
 
-## Deployment & Reference Stack
-
-- **Docker / Cloud Run**: Use the root application with `npm run build` and `NODE_ENV=production npm start` behind TLS.
-- **FastAPI + PostgreSQL Reference Stack**: See `infra/docker-compose.yml` and `services/api/`.
-
----
-
-## Additional Documentation
-
-- [`docs/SECURITY.md`](docs/SECURITY.md) — Personal Vault encryption model, Vault Proxy isolation, threat boundaries
-- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — End-to-end architecture & Runtime Security Gateway stages
-- [`docs/DATABASE_SETUP.md`](docs/DATABASE_SETUP.md) — Detailed PostgreSQL & Supabase RLS guide
-- [`docs/DEMO_SCRIPT.md`](docs/DEMO_SCRIPT.md) — 3-minute live demo narrative & reset checklist
-- [`docs/JUDGING.md`](docs/JUDGING.md) — Judging criteria mapping, real-vs-simulated table, Q&A
-- [`docs/FINDINGS.md`](docs/FINDINGS.md) — Root-cause defect audit & verification tracker
-- [`docs/LIMITATIONS.md`](docs/LIMITATIONS.md) — Scope boundaries and honest deployment constraints
+- [Agent specification](docs/AGENT_SPEC.md)
+- [API reference](docs/API.md)
+- [Architecture](docs/ARCHITECTURE.md)
+- [Database setup](docs/DATABASE_SETUP.md)
+- [Data model](docs/DATA_MODEL.md)
+- [Demo script](docs/DEMO_SCRIPT.md)
+- [Final report](docs/FINAL_REPORT.md)
+- [Findings](docs/FINDINGS.md)
+- [Judging notes](docs/JUDGING.md)
+- [Limitations](docs/LIMITATIONS.md)
+- [Security](docs/SECURITY.md)
+- [Sentinel 2.0](docs/SENTINEL_2_0.md)
+- [Test matrix](docs/TEST_MATRIX.md)
+- [Test results](docs/TEST_RESULTS.md)
+- [Threat model](docs/THREAT_MODEL.md)
+- [Tool registry](docs/TOOL_REGISTRY.md)
 
 ## License
 
-MIT — see [`LICENSE`](LICENSE).
+MIT — see [LICENSE](LICENSE).
