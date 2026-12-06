@@ -4,7 +4,7 @@
 
 **Trust Every Agent. Control Every Action.**
 
-[![🚀 Live Demo](https://img.shields.io/badge/%F0%9F%9A%80-Live%20Demo-2563eb?style=for-the-badge)](YOUR_DEMO_LINK)
+[![🚀 Live Demo](https://img.shields.io/badge/%F0%9F%9A%80-Live%20Demo-2563eb?style=for-the-badge)](https://agentvault-001.ai.studio)
 
 </div>
 
