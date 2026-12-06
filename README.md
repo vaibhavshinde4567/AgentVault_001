@@ -102,7 +102,23 @@ A request is checked in sequence: credential validation, schema and SSRF checks,
 
 ## Quick Start
 
-Local mode requires no cloud account or API key. Use Node.js `>= 22.18.0`.
+### Run AgentVault on your PC
+
+**Requirements:** Git and Node.js `>= 22.18.0`. Check the installed Node version in a terminal with `node -v`. Install Node.js from [nodejs.org](https://nodejs.org/) if needed, then open a new terminal.
+
+Local mode uses SQLite and does not require Supabase, Gemini, or other API keys. The `.env` file is optional for a basic local run; copying the template is recommended if you want to configure optional integrations.
+
+#### Windows (PowerShell)
+
+```powershell
+git clone https://github.com/vaibhavshinde4567/AgentVault_001.git
+Set-Location AgentVault_001
+npm install
+Copy-Item .env.example .env
+npm run dev
+```
+
+#### macOS / Linux
 
 ```bash
 git clone https://github.com/vaibhavshinde4567/AgentVault_001.git
@@ -112,11 +128,38 @@ cp .env.example .env
 npm run dev
 ```
 
-On Windows PowerShell, replace the copy command with `Copy-Item .env.example .env`. Open [http://localhost:3000](http://localhost:3000), then sign up or click **Launch Demo**. In local non-production mode, email OTP and recovery links are available through the development mail sink and server logs when live email delivery is not configured.
+When the server is ready, open [http://localhost:3000](http://localhost:3000) in your browser. Sign up or select **Launch Demo**. To stop the local server, press **Ctrl+C** in the terminal. In non-production mode, when live email delivery is not configured, OTP and recovery links are available through the development mail sink and server logs.
 
-### Optional Supabase
+### Environment variables
 
-For Supabase persistence and Auth, configure the Supabase variables in `.env` and apply migrations `0001` through `0006` in order. Run `node scripts/setup-supabase.mjs` (requires `psql`) or apply the SQL files in `supabase/migrations/` through the Supabase SQL Editor. Configure the Auth site and redirect URLs for your app origin, then run `npm run dev`.
+Edit the `.env` file in the project folder to enable optional integrations or set production secrets. For local demo mode, leave optional values blank. Never commit `.env` or share secret values. Only `VITE_*` variables are exposed to the browser bundle; the rest are server-side.
+
+| Variable | Required? | Purpose |
+|---|---|---|
+| `PORT` | No | Server port; defaults to `3000`. |
+| `APP_URL` | Production / OAuth | Canonical app origin used for OAuth and recovery redirects. |
+| `SESSION_SECRET` | Recommended; production | HMAC-SHA256 signing secret for sessions and related tokens. Set a strong value in production. |
+| `AGENTVAULT_STRICT_PROD_ENV` | No | Set to `true` to make a missing or weak `SESSION_SECRET` fatal at production startup. |
+| `AGENTVAULT_VAULT_KEY` | Production vault | Master secret for vault encryption. Must be at least 32 characters for production vault operations. Do not rotate without re-encrypting existing vault records. |
+| `CRON_SECRET` | No | Protects scheduled patrol requests. |
+| `AGENTVAULT_SQLITE_PATH` | No | Local SQLite database path; defaults to `./data/agentvault.db`. |
+| `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, `SUPABASE_DB_URL` | No | Optional Supabase Auth and PostgreSQL configuration. Apply migrations `0001`–`0006` when using this backend. Keep the service-role key server-side. |
+| `GEMINI_API_KEY` | No | Enables Gemini-backed Sentinel and assistant behavior; deterministic behavior is used when not configured. |
+| `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET` | No | Optional direct Google OAuth credentials. |
+| `GITHUB_OAUTH_CLIENT_ID`, `GITHUB_OAUTH_CLIENT_SECRET` | No | Optional GitHub OAuth credentials. |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM` | No | Optional SMTP email delivery for OTP and recovery messages. |
+| `RESEND_API_KEY`, `RESEND_FROM` | No | Optional Resend email delivery configuration. |
+| `DEV_MAILBOX_ENABLED` | Local development | Enables the development mail sink outside production; it is disabled in production. |
+| `FREE_SMS_WEBHOOK_URL`, `FREE_SMS_WEBHOOK_TOKEN`, `TEXTBELT_API_KEY` | No | Optional SMS OTP delivery configuration. |
+| `OLOSTEP_API_KEY` | No | Optional key for Olostep-backed public web search/scrape integrations where configured. |
+| `PRIVATE_JUDGE_ENABLED` | No | Optional private judging environment flag; keep disabled for ordinary public deployments. |
+| `VITE_WALKTHROUGH_VIDEO_URL` | No | Optional public video URL shown by the Demo Center. |
+
+### Optional Supabase setup
+
+1. Create a Supabase project and add `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, and `SUPABASE_DB_URL` to `.env`.
+2. Apply migrations `0001` through `0006` in order. You can run `node scripts/setup-supabase.mjs` (requires `psql`) or execute the SQL files in `supabase/migrations/` with the Supabase SQL Editor.
+3. Configure the Supabase Auth site URL and redirect URL for your app origin, then run `npm run dev`.
 
 ## Security Model
 
@@ -125,8 +168,6 @@ For Supabase persistence and Auth, configure the Supabase variables in `.env` an
 - **Session signing:** `SESSION_SECRET` is the canonical signing secret. In production, a missing or weak secret is fatal only when `AGENTVAULT_STRICT_PROD_ENV=true`; otherwise the server warns and uses an ephemeral or Supabase-service-role-derived fallback. Set a strong secret explicitly in production.
 - **Vault key:** `AGENTVAULT_VAULT_KEY` must be at least 32 characters for production vault operations; otherwise those operations refuse to run.
 - **Audit:** Security decisions are appended to a SHA-256 hash-chained ledger, which can be checked through the audit verification endpoint.
-
-See [SECURITY.md](docs/SECURITY.md) and [THREAT_MODEL.md](docs/THREAT_MODEL.md) for boundaries and details.
 
 ## Testing
 
@@ -141,6 +182,8 @@ npm run build   # Production frontend build
 | Issue | What to check |
 |---|---|
 | Node version error | Install Node.js `>= 22.18.0`; `node:sqlite` and native TypeScript execution require it. |
+| `npm` is not recognized | Reinstall Node.js, ensure its installer added it to PATH, then open a fresh terminal. |
+| Port 3000 is already in use | Stop the other process or set another `PORT` in `.env`. |
 | Production session configuration warning | Set a strong `SESSION_SECRET`. A weak value is fatal only when `AGENTVAULT_STRICT_PROD_ENV=true`. |
 | Vault operations unavailable in production | Configure `AGENTVAULT_VAULT_KEY` with at least 32 characters. |
 | Local OTP or reset link not visible | Check the development mail sink or server logs; the sink is disabled in production. |
