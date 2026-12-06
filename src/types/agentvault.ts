@@ -1,16 +1,11 @@
 export type NavSection =
-  | 'dashboard'
-  | 'demo'
-  | 'lab'
+  | 'agent'
+  | 'approvals'
+  | 'vault'
   | 'agents'
-  | 'policies'
-  | 'delegation'
-  | 'transactions'
-  | 'monitor'
-  | 'audit'
+  | 'activity'
+  | 'lab'
   | 'settings';
-
-export type DemoCenterSubTab = 'overview' | 'hands-on' | 'video' | 'help';
 
 export type UserRole = 'owner' | 'admin' | 'member';
 export type AuthAal = 'aal1' | 'aal2';
@@ -71,6 +66,7 @@ export interface AuthCapabilitiesReport {
   supabase_reachable: boolean;
   supabase_key_invalid?: boolean;
   active_auth_backend: 'supabase_auth_and_sqlite' | 'standalone_sqlite_with_totp';
+  google_oauth_mode?: 'direct_google' | 'supabase_oauth' | 'disabled';
   app_url: string;
   callback_urls: {
     app_oauth_callback: string;
@@ -152,6 +148,21 @@ export interface AgentCredentialMeta {
   last_used_at: string | null;
 }
 
+export type AgentHealthStatus = 'Healthy' | 'Needs Attention' | 'Restricted' | 'Suspended';
+
+export interface AgentHealthSummary {
+  agent_id: string;
+  health_status: AgentHealthStatus;
+  health_reason: string;
+  signals: {
+    recent_blocks: number;
+    open_alerts: number;
+    pending_approvals: number;
+    expires_soon: boolean;
+    expired: boolean;
+  };
+}
+
 export interface AgentItem {
   id: string;
   owner_user_id: string;
@@ -176,6 +187,56 @@ export interface AgentItem {
     daily_spend_inr: number;
     monthly_spend_inr: number;
   };
+  health?: AgentHealthSummary;
+}
+
+export interface ActivityTimelineEntry {
+  event_id: string;
+  seq: number;
+  timestamp: string;
+  agent_id: string | null;
+  agent_name: string;
+  category: 'tool' | 'auth' | 'vault' | 'security' | 'system';
+  status: 'allowed' | 'blocked' | 'approval_required';
+  sentence: string;
+  decision: string;
+  reason_code: string;
+  tool: string;
+  action: string;
+  resource: string;
+  request_id: string;
+  channel: string;
+  event_hash_prefix: string;
+}
+
+export interface IncidentCardItem {
+  id: string;
+  title: string;
+  plain_summary: string;
+  severity: 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL';
+  acknowledged: boolean;
+  timestamp: string;
+  agent_id: string | null;
+  agent_name: string;
+  action: string;
+  rule_or_type: string;
+  gateway_decision: string;
+  reason_code: string;
+  evidence: string;
+  audit_event_id: string | null;
+}
+
+export interface PlatformStatusComponent {
+  id: 'authentication' | 'database' | 'runtime_protection' | 'sentinel' | 'integrations';
+  label: string;
+  state: 'operational' | 'degraded' | 'not_configured';
+  summary: string;
+  detail: string;
+  items?: Array<{
+    name: string;
+    state: 'operational' | 'not_configured' | 'degraded';
+    note: string;
+  }>;
 }
 
 export interface PolicyRuleItem {
@@ -344,23 +405,6 @@ export interface AlertItem {
   created_at: string;
 }
 
-export interface OrchestratorTaskItem {
-  task_id: string;
-  owner_user_id: string;
-  agent_id: string;
-  goal: string;
-  status: string;
-  max_steps: number;
-  max_tool_calls: number;
-  steps_executed: number;
-  tool_calls_executed: number;
-  plan: Array<{ tool: string; rationale: string; arguments: Record<string, unknown> }>;
-  trace: GatewayResult[];
-  summary: string | null;
-  created_at: string;
-  updated_at: string;
-}
-
 export interface MatrixScenarioItem {
   id: string;
   name: string;
@@ -388,13 +432,28 @@ export interface AuditChainVerification {
 
 export interface SupabaseIntegrationStatus {
   project_url: string;
-  active_runtime_database: 'sqlite_wal_local';
+  active_runtime_database: string;
   supabase_status: 'connected_verified' | 'awaiting_server_credentials' | 'connection_error';
   schema_migration_ready: boolean;
   rls_policies_defined: boolean;
   missing_env_vars: string[];
   verified_at: string;
   detail: string;
+}
+
+export interface GeminiRuntimeStatus {
+  configured: boolean;
+  planner_model: string;
+  reader_model: string;
+  reader_fallback_model: string;
+  label: string;
+}
+
+export interface DailyModelBudgetStatus {
+  date_utc: string;
+  calls_used: number;
+  daily_limit: number;
+  remaining: number;
 }
 
 export interface SystemHealthReport {
@@ -408,10 +467,12 @@ export interface SystemHealthReport {
     agent_limit_per_min: number;
   };
   supabase: SupabaseIntegrationStatus;
+  gemini: GeminiRuntimeStatus;
+  kill_switch: boolean;
   timestamp: string;
 }
 
-export type LabScenarioId = 'A' | 'B' | 'C' | 'C_APPROVAL' | 'D' | 'E' | 'F';
+export type LabScenarioId = 'A' | 'B' | 'C' | 'C_APPROVAL' | 'D' | 'E' | 'F' | 'G';
 
 export interface LifecycleStageStep {
   stage:
@@ -452,6 +513,7 @@ export interface DashboardOverview {
   counts: {
     total_agents: number;
     active_agents: number;
+    inactive_agents?: number;
     revoked_agents: number;
     blocked_calls: number;
     executed_calls: number;
@@ -460,160 +522,32 @@ export interface DashboardOverview {
     security_alerts: number;
     committed_spend_inr: number;
   };
+  health_summary?: {
+    healthy: number;
+    needs_attention: number;
+    restricted: number;
+    suspended: number;
+  };
+  agents_needing_attention?: AgentHealthSummary[];
+  incidents?: IncidentCardItem[];
+  recent_activity?: ActivityTimelineEntry[];
+  platform_status?: PlatformStatusComponent[];
   sentinel_metrics?: {
-    total_investigations: number;
-    completed_investigations: number;
-    high_critical_findings: number;
-    replanned_count: number;
+    total_runs: number;
+    completed_runs: number;
+    waiting_for_approval: number;
     gemini_configured: boolean;
+    model_label: string;
   };
   reason_distribution?: Array<{ reason_code: string; count: number }>;
   audit_chain: AuditChainVerification;
   supabase?: SupabaseIntegrationStatus;
-  integrations: {
+  gemini?: GeminiRuntimeStatus;
+  daily_budget?: DailyModelBudgetStatus;
+  kill_switch?: boolean;
+  integrations?: {
     gemini_configured: boolean;
-    olostep_configured: boolean;
-    olostep_quota: {
-      daily_limit: number;
-      used_today: number;
-      enabled: boolean;
-    } | null;
-    crustdata_status: string;
-    bitsbee_ops_status: string;
   };
-}
-
-export interface ToolMetaItem {
-  name: string;
-  version: string;
-  required_scope: string;
-  resource: string;
-  action: string;
-  risk_class: 'low' | 'medium' | 'high';
-  adapter_name: string;
-  timeout_ms: number;
-  enabled: boolean;
-  schema: Record<string, unknown>;
-}
-
-export type DemoScenarioId =
-  | 'unauthorized_tool_access'
-  | 'delegation_privilege_escalation'
-  | 'revoked_credential'
-  | 'expired_credential'
-  | 'spending_limit_violation'
-  | 'prompt_injection_attempt'
-  | 'suspicious_agent_behaviour'
-  | 'duplicate_transaction'
-  | 'expired_approval'
-  | 'legitimate_authorized_execution';
-
-export type SentinelStepStatus =
-  | 'Completed'
-  | 'Running'
-  | 'Failed'
-  | 'Skipped'
-  | 'Awaiting Approval';
-
-export type SentinelWorkflowState =
-  | 'Queued'
-  | 'Planning'
-  | 'Investigating'
-  | 'Awaiting approval'
-  | 'Replanning'
-  | 'Completed'
-  | 'Failed'
-  | 'Cancelled';
-
-export interface DemoScenarioSpec {
-  id: DemoScenarioId;
-  number: number;
-  title: string;
-  category: string;
-  target_agent_id: string;
-  short_explanation: string;
-  security_objective: string;
-  expected_behaviour: string;
-  expected_decision: 'ALLOW' | 'DENY' | 'APPROVAL_REQUIRED';
-}
-
-export interface SentinelTimelineStep {
-  step_number: number;
-  title: string;
-  tool_name: string;
-  phase: 'plan' | 'inspect' | 'replan' | 'enforce' | 'audit';
-  status: SentinelStepStatus;
-  started_at: string;
-  completed_at: string | null;
-  duration_ms: number;
-  detail: string;
-  expected_result?: string;
-  rationale?: string;
-  next_step_criteria?: string;
-}
-
-export interface SentinelToolExecution {
-  step_number: number;
-  tool_name: string;
-  phase: 'plan' | 'inspect' | 'replan' | 'enforce' | 'audit';
-  status: SentinelStepStatus;
-  started_at: string;
-  completed_at: string;
-  duration_ms: number;
-  input_summary: string;
-  output_summary: string;
-  expected_result?: string;
-  rationale?: string;
-  evidence_collected: Record<string, unknown>;
-  agent_identity: string;
-  permission_evaluation: string;
-  risk_findings: string[];
-  gateway_decision: string;
-  audit_reference: string | null;
-}
-
-export interface SentinelAuditReference {
-  event_id: string;
-  seq: number;
-  request_id: string;
-  decision: string;
-  reason_code: string;
-  event_hash_prefix: string;
-  timestamp: string;
-}
-
-export interface SentinelSpecialistResult {
-  specialist_id: string;
-  status: 'COMPLETED' | 'TIMED_OUT' | 'FAILED' | 'SKIPPED';
-  confidence: number;
-  findings: string[];
-  evidence_refs: string[];
-  contradictions: string[];
-  missing_info: string[];
-  duration_ms: number;
-}
-
-export interface SentinelRiskDimension {
-  category: string;
-  label: string;
-  score: number;
-  severity: 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL';
-  evidence_refs: string[];
-  explanation: string;
-  deterministic_rule_basis: string;
-  model_interpretation_note: string | null;
-  recommended_response: string;
-}
-
-export interface SentinelToolSpec {
-  id: string;
-  name: string;
-  description: string;
-  authorization_requirement: string;
-  mutating: boolean;
-  idempotent: boolean;
-  timeout_ms: number;
-  max_calls_per_run: number;
 }
 
 export interface PolicySimulationResult {
@@ -651,260 +585,301 @@ export interface PolicySimulationResult {
   recommendations: string[];
 }
 
-export interface SentinelInvestigationReport {
-  investigation_id: string;
-  parent_investigation_id?: string | null;
-  is_demo: boolean;
-  scenario_id: DemoScenarioId | null;
-  scenario_title: string;
-  target_agent_id: string;
-  investigation_objective: string;
-  prompt: string;
-  status: 'COMPLETED' | 'FAILED' | 'AWAITING_APPROVAL';
-  workflow_state?: SentinelWorkflowState;
-  reasoning_mode?: 'gemini_autonomous' | 'deterministic_autonomous_fallback' | 'deterministic_autonomous';
-  gemini_status?: 'active' | 'unconfigured' | 'error';
-  planner_provider: string;
-  initial_plan: string[];
-  revised_plan: string[] | null;
-  replanning_reason: string | null;
-  tools_executed: SentinelToolExecution[];
-  timeline: SentinelTimelineStep[];
-  specialist_findings?: SentinelSpecialistResult[];
-  contradictions?: string[];
-  missing_information?: string[];
-  evidence_summary: string[];
-  confirmed_facts?: string[];
-  model_interpretations?: string[];
-  findings: string[];
-  risk_level: 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL';
-  risk_breakdown?: {
-    overall_deterministic_score: number;
-    dimensions: SentinelRiskDimension[];
-    separation_note: string;
-  };
-  confidence: {
-    score: number;
-    level: 'HIGH' | 'MEDIUM' | 'LOW';
-    basis: string;
-  };
-  execution_budget?: {
-    max_iterations: number;
-    iterations_used: number;
-    max_tool_calls: number;
-    tool_calls_used: number;
-    max_duration_ms: number;
-    circuit_breaker_trips: number;
-  };
-  security_gateway_decision: string;
-  reason_code: string;
-  recommended_remediation: string[];
-  executed_actions: string[];
-  audit_references: SentinelAuditReference[];
-  audit_chain_valid: boolean;
-  execution_duration_ms: number;
-  started_at: string;
-  completed_at: string;
-}
+export type VaultCategory = 'login' | 'wifi' | 'id' | 'insurance' | 'receipt' | 'note';
 
-export type SentinelStreamEvent =
-  | { type: 'status'; investigation_id: string; workflow_state: SentinelWorkflowState; detail: string }
-  | {
-      type: 'started';
-      investigation_id: string;
-      scenario_title: string;
-      initial_plan: string[];
-      started_at: string;
-      reasoning_mode?: string;
-      gemini_status?: string;
-    }
-  | { type: 'step'; step: SentinelTimelineStep; execution?: SentinelToolExecution }
-  | { type: 'replanned'; revised_plan: string[]; reason: string }
-  | { type: 'specialist'; specialist: SentinelSpecialistResult }
-  | { type: 'cancelled'; investigation_id: string; report: SentinelInvestigationReport }
-  | { type: 'completed'; report: SentinelInvestigationReport }
-  | { type: 'error'; message: string };
-
-export interface GuidedTourStep {
-  stepNumber: number;
+export interface VaultItemMetadata {
   id: string;
+  owner_user_id: string;
+  category: VaultCategory;
   title: string;
-  section: NavSection;
-  targetTourId: string;
-  description: string;
-  securityPoint: string;
+  subtitle: string;
+  username_or_ref: string | null;
+  has_secret: boolean;
+  masked_secret: string | null;
+  key_version: number;
+  notes: string;
+  attachment_name: string | null;
+  attachment_mime: string | null;
+  has_attachment: boolean;
+  expires_at: string | null;
+  rotate_recommended: boolean;
+  last_revealed_at: string | null;
+  created_at: string;
+  updated_at: string;
 }
 
-export interface VideoChapterItem {
-  timestamp: string;
-  seconds: number;
-  title: string;
-  description: string;
-}
-
-export interface StoryboardSceneItem {
-  scene: number;
-  timestamp: string;
-  screenAction: string;
-  narration: string;
-  expectedOutput: string;
-  featureDemonstrated: string;
-}
-
-export interface FaqItem {
+export interface VaultItemHistoryMeta {
   id: string;
-  question: string;
-  answer: string;
-  category: string;
+  vault_item_id: string;
+  key_version: number;
+  note: string;
+  created_at: string;
 }
 
-export interface GlossaryItem {
-  term: string;
-  definition: string;
+export interface VaultReminderRecord {
+  id: string;
+  owner_user_id: string;
+  vault_item_id: string;
+  title: string;
+  due_at: string;
+  days_remaining: number;
+  severity: 'INFO' | 'UPCOMING' | 'URGENT' | 'EXPIRED';
+  dismissed: boolean;
+  created_at: string;
 }
 
-export interface TroubleshootingItem {
-  issue: string;
-  cause: string;
-  resolution: string;
+export interface VaultRevealResult {
+  ok: true;
+  item: VaultItemMetadata;
+  secret: string | null;
+  attachment_base64: string | null;
+  revealed_at: string;
 }
 
-export interface AssistantNavigationDirective {
-  section: NavSection;
-  sub_tab?: DemoCenterSubTab;
-  start_tour?: boolean;
-  label: string;
+export type SecurityFindingCategory =
+  | 'weak_password'
+  | 'reused_password'
+  | 'broad_grant'
+  | 'expired_credential'
+  | 'missing_mfa'
+  | 'rotation_needed';
+
+export interface SecurityCheckupFinding {
+  id: string;
+  owner_user_id: string;
+  category: SecurityFindingCategory;
+  severity: 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL';
+  target_type: 'vault_item' | 'agent' | 'policy' | 'user';
+  target_id: string;
+  title: string;
+  plain_explanation: string;
+  fix_action: string;
+  fix_label: string;
+  resolved: boolean;
+  created_at: string;
+  updated_at: string;
 }
 
-export interface AssistantPdfReportLink {
-  agent_id: string;
+export interface SecurityCheckupReport {
+  checked_at: string;
+  status_label: 'Healthy' | 'Attention Suggested' | 'Needs Action';
+  counts: {
+    open_findings: number;
+    critical_or_high: number;
+    weak_or_reused_passwords: number;
+    broad_or_expired_grants: number;
+    missing_mfa: number;
+  };
+  findings: SecurityCheckupFinding[];
+}
+
+export interface CheckupFixResult {
+  ok: true;
+  finding_id: string;
+  resolved: boolean;
+  message: string;
+  navigate_to?: 'settings';
+  generated_secret_preview?: string | null;
+  rotated_agent_key?: { agent_name: string; key_prefix: string; raw_api_key: string } | null;
+}
+
+export interface CompiledPlainRuleSpec {
+  resource: string;
+  action: string;
+  effect: 'ALLOW' | 'DENY' | 'APPROVAL_REQUIRED';
+  constraints: Record<string, unknown>;
+  expires_at: string | null;
+  ttl_label: string | null;
+  plain_summary: string;
+}
+
+export interface PlainRuleRecord {
+  id: string;
+  owner_user_id: string;
+  subject_agent_id: string;
+  policy_id: string | null;
+  original_sentence: string;
+  compiled_rule: CompiledPlainRuleSpec;
+  status: 'ACTIVE' | 'EXPIRED' | 'SUPERSEDED';
+  expires_at: string | null;
+  created_at: string;
+}
+
+export interface AgentReceiptRecord {
+  id: string;
+  owner_user_id: string;
+  audit_event_id: string;
+  agent_id: string | null;
   agent_name: string;
-  status: string;
-  filename: string;
-  download_url: string;
-}
-
-export interface AssistantPendingConfirmation {
-  confirmation_id: string;
   action_type: string;
-  target_id: string | null;
-  target_label: string;
-  summary: string;
-  risk_level: 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL';
-  requires_mfa_aal2: boolean;
-  expires_at: string;
-  status: 'PENDING' | 'CONFIRMED' | 'CANCELLED' | 'EXPIRED' | 'FAILED';
+  plain_sentence: string;
+  reversible: boolean;
+  undo_target_type: string | null;
+  undo_target_id: string | null;
+  undone_at: string | null;
+  created_at: string;
 }
 
-export interface AssistantInvestigationSummary {
-  investigation_id: string;
-  scenario_title: string;
-  target_agent_id: string;
-  risk_level: string;
-  security_gateway_decision: string;
-  reason_code: string;
-  confidence_score: number;
-  findings: string[];
-  recommended_remediation: string[];
-  audit_chain_valid: boolean;
-}
+// ── Real Sentinel Agent Types (Gemini Interactions API) ───────────────────────
 
-export interface AssistantChatResponse {
-  reply: string;
-  reasoning_mode: 'gemini_assisted' | 'deterministic';
-  navigation?: AssistantNavigationDirective | null;
-  pdf_reports?: AssistantPdfReportLink[];
-  investigation?: AssistantInvestigationSummary | null;
-  pending_confirmation?: AssistantPendingConfirmation | null;
-  metrics_highlights?: Array<{ label: string; value: string; tone?: 'neutral' | 'good' | 'warn' | 'bad' }>;
-  suggested_prompts?: string[];
-  audit_event_id?: string | null;
-}
+export type SentinelRunStatus =
+  | 'queued'
+  | 'running'
+  | 'waiting_for_approval'
+  | 'done'
+  | 'failed'
+  | 'stopped'
+  | 'paused';
 
-export interface AssistantConfirmResponse {
-  ok: boolean;
-  status: number;
-  error?: string;
-  reply: string;
-  confirmation_status: string;
-  action_result?: Record<string, unknown>;
-  one_time_secret?: { agent_name: string; key_prefix: string; raw_api_key: string };
-  audit_event_id: string | null;
-}
+export type SentinelStepKind =
+  | 'plan'
+  | 'tool_call'
+  | 'tool_result'
+  | 'decision'
+  | 'approval_wait'
+  | 'report'
+  | 'error';
 
-export interface PublicAssistantHelpResponse {
-  reply: string;
-  auth_action?: {
-    type: 'navigate_auth_page' | 'launch_demo';
-    auth_page?: 'sign-in' | 'create-account' | 'forgot-password';
-    label: string;
-  } | null;
-  suggested_prompts: string[];
-}
-
-export interface PrivateJudgeScenarioProvenance {
-  scenario_number: number;
-  scenario_code: string;
-  title: string;
-  execution_mode: 'EXECUTED' | 'SEEDED_FIXTURE';
-  status: 'PASSED' | 'SEEDED';
-  agent_id: string;
-  agent_name: string;
-  gateway_decision: string;
-  reason_code: string;
-  detail: string;
-  request_ids: string[];
-  audit_event_ids: string[];
-  sentinel_investigation_id: string | null;
-  fixture_note?: string;
-}
-
-export interface PrivateJudgeRunSummary {
+export interface SentinelStepRecord {
+  id: string;
   run_id: string;
   owner_user_id: string;
-  target_email: string;
-  resolved_supabase_user_id: string | null;
-  status: 'INITIALIZING' | 'READY' | 'RESET';
-  initialized_at: string;
+  step_index: number;
+  kind: SentinelStepKind;
+  title: string;
+  detail: Record<string, unknown>;
+  duration_ms: number;
+  created_at: string;
+}
+
+export interface SentinelFinalReport {
+  summary: string;
+  findings: Array<{
+    title: string;
+    detail: string;
+    severity: 'info' | 'low' | 'medium' | 'high' | 'critical';
+    evidence_step_ids: string[];
+  }>;
+  actions_taken: string[];
+  still_open: string[];
+  evidence_links: Array<{ title: string; url: string }>;
+}
+
+export interface SentinelRunRecord {
+  id: string;
+  owner_user_id: string;
+  goal: string;
+  trigger_type: 'user' | 'patrol' | 'gateway_block';
+  status: SentinelRunStatus;
+  model_used: string | null;
+  last_interaction_id: string | null;
+  pending_approval_id: string | null;
+  pending_tool_call_id: string | null;
+  pending_tool_name: string | null;
+  pending_tool_args: Record<string, unknown> | null;
+  model_turns_used: number;
+  tool_calls_used: number;
+  final_report: SentinelFinalReport | null;
+  error_message: string | null;
+  stop_requested: boolean;
+  created_at: string;
   updated_at: string;
-  agents_created: number;
-  executed_scenarios_count: number;
-  seeded_fixtures_count: number;
-  sentinel_investigations_count: number;
-  tracked_records_count: number;
-  audit_chain_valid: boolean;
-  scenarios: PrivateJudgeScenarioProvenance[];
+  steps?: SentinelStepRecord[];
 }
 
-export interface PrivateJudgeInspection {
-  target_email: string;
-  target_account_exists: boolean;
-  resolved_account: {
-    auth_user_id: string;
-    email: string;
-    display_name: string;
-    organization_id: string;
-    workspace_owner_id: string;
-    supabase_user_id: string | null;
-    role: string;
-    email_verified: boolean;
-    resolution_source: 'local_users' | 'supabase_and_local';
-  } | null;
-  supabase_admin_configured: boolean;
-  supabase_user_resolved_id: string | null;
-  schema_tables_present: string[];
-  schema_tables_missing: string[];
-  rls_migrations_present: string[];
-  latest_run: PrivateJudgeRunSummary | null;
-  existing_owner_counts: Record<string, number>;
-  tagged_record_counts: Record<string, number>;
-  audit_chain: AuditChainVerification;
+export type SentinelRunStreamEvent =
+  | { type: 'started'; run: SentinelRunRecord }
+  | { type: 'step'; run_id: string; step: SentinelStepRecord; status: SentinelRunStatus }
+  | { type: 'approval_wait'; run: SentinelRunRecord; approval_id: string }
+  | { type: 'done'; run: SentinelRunRecord }
+  | { type: 'stopped'; run: SentinelRunRecord }
+  | { type: 'paused'; run: SentinelRunRecord }
+  | { type: 'failed'; run: SentinelRunRecord; message: string };
+
+export interface SentinelToolSpec {
+  name: string;
+  description: string;
+  permission: 'auto' | 'ask' | 'ask_relogin';
 }
 
-export interface PrivateJudgeStatusResponse {
-  authorized: boolean;
-  inspection?: PrivateJudgeInspection;
-  run?: PrivateJudgeRunSummary | null;
+export interface ShopBotStepLog {
+  step: number;
+  tool: string;
+  arguments: Record<string, unknown>;
+  gateway_status: string;
+  reason_code: string;
+  message: string;
+  approval_id?: string;
+  result?: Record<string, unknown>;
 }
 
+export interface ShopBotRunResult {
+  agent_id: string;
+  goal: string;
+  status: 'done' | 'paused' | 'failed' | 'stopped';
+  model_used: string | null;
+  final_message: string;
+  steps: ShopBotStepLog[];
+}
 
+export interface DemoBankAccountRecord {
+  owner_user_id: string;
+  account_label: string;
+  account_number_masked: string;
+  balance_inr: number;
+  expected_username: string;
+  last_login_at: string | null;
+  created_at: string;
+}
+
+export interface DemoBankLogEntry {
+  id: string;
+  owner_user_id: string;
+  actor: string;
+  status: 'SUCCESS' | 'FAILED';
+  detail: string;
+  created_at: string;
+}
+
+export interface DemoBankStatusResponse {
+  sandbox_notice: string;
+  account: DemoBankAccountRecord;
+  linked_vault_item: { id: string; title: string; username_or_ref: string | null } | null;
+  logs: DemoBankLogEntry[];
+}
+
+export interface PatrolSettingsRecord {
+  owner_user_id: string;
+  enabled: boolean;
+  email_delivery: boolean;
+  last_run_at: string | null;
+  updated_at: string;
+}
+
+export interface PatrolBriefingRecord {
+  id: string;
+  owner_user_id: string;
+  run_id: string | null;
+  summary: string;
+  findings: unknown[];
+  emailed: boolean;
+  created_at: string;
+}
+
+export interface SentinelMemoryItem {
+  id: string;
+  owner_user_id: string;
+  source: string;
+  category: string;
+  fact: string;
+  created_at: string;
+}
+
+export interface ProviderProbeResult {
+  provider: string;
+  configured: boolean;
+  status: 'PASS' | 'FAIL' | 'BLOCKED' | 'NOT_CONFIGURED';
+  http_status: number | null;
+  latency_ms: number | null;
+  detail: string;
+}

@@ -1,6 +1,12 @@
 import type { DatabaseSync } from 'node:sqlite';
+import {
+  canQueueBlockInvestigation,
+  isKillSwitchActive,
+  isSentinelSelfModification,
+} from '../ai/safetyRules.ts';
 import { computePayloadHash, generateId, redactSecrets } from '../core/crypto.ts';
 import type { GatewayInvokeInput, GatewayResponse, ReasonCode } from '../core/types.ts';
+import { syncRowToSupabaseBg } from '../db/supabaseStore.ts';
 import {
   executeRegisteredToolAdapter,
   getRegisteredTool,
@@ -21,6 +27,42 @@ import {
   reserveAndCommitSimulatedSpend,
 } from './transactionService.ts';
 
+export type HighRiskBlockHandler = (
+  db: DatabaseSync,
+  ownerUserId: string,
+  agentId: string,
+  agentName: string,
+  toolName: string,
+  reasonCode: string,
+  requestId: string
+) => void;
+
+let highRiskBlockHandler: HighRiskBlockHandler | null = null;
+
+export function registerHighRiskBlockHandler(handler: HighRiskBlockHandler | null): void {
+  highRiskBlockHandler = handler;
+}
+
+/**
+ * Clean signature alias required by Runtime Security Architecture.
+ */
+export async function invokeTool(
+  db: DatabaseSync,
+  userId: string,
+  actorAgentId: string,
+  tool: string,
+  args: Record<string, unknown>,
+  channel: 'REST' | 'MCP' | 'ORCHESTRATOR' = 'REST'
+): Promise<GatewayResponse> {
+  return invokeToolThroughGateway(db, {
+    owner_user_id: userId,
+    authenticated_agent_id: actorAgentId,
+    tool,
+    arguments: args,
+    channel,
+  });
+}
+
 /**
  * Runtime Security Gateway — Mandatory Policy Enforcement Point (PEP).
  * Every REST invoke, Orchestrator step, and MCP tool call MUST execute through this single function.
@@ -31,6 +73,59 @@ export async function invokeToolThroughGateway(
 ): Promise<GatewayResponse> {
   const startedAt = Date.now();
   const request_id = generateId('req');
+
+  // 0a. Global emergency kill switch blocks ALL non-exempt gateway tool executions immediately
+  if (isKillSwitchActive(db)) {
+    return buildFailureResponse({
+      db,
+      request_id,
+      owner_user_id: input.owner_user_id,
+      agent_id: input.authenticated_agent_id,
+      parent_chain: [],
+      tool: input.tool,
+      action: input.action ?? 'unknown',
+      resource: input.resource ?? 'unknown',
+      status: 'BLOCKED',
+      action_status: 'BLOCKED',
+      reason_code: 'KILL_SWITCH_ACTIVE',
+      message: 'Blocked: Emergency global kill switch is active.',
+      policy_version: null,
+      channel: input.channel,
+      risk_flags: ['KILL_SWITCH_ACTIVE'],
+      startedAt,
+      persistActionRequest: false,
+    });
+  }
+
+  // 0b. Sentinel cannot modify, loosen, pause, or revoke its own permissions
+  if (
+    isSentinelSelfModification(
+      input.authenticated_agent_id,
+      input.tool,
+      input.arguments ?? {},
+      null
+    )
+  ) {
+    return buildFailureResponse({
+      db,
+      request_id,
+      owner_user_id: input.owner_user_id,
+      agent_id: input.authenticated_agent_id,
+      parent_chain: [],
+      tool: input.tool,
+      action: input.action ?? 'self_modify',
+      resource: 'agt_sentinel',
+      status: 'BLOCKED',
+      action_status: 'BLOCKED',
+      reason_code: 'SELF_MODIFICATION_BLOCKED',
+      message: 'Blocked: Sentinel cannot modify or approve its own permissions.',
+      policy_version: null,
+      channel: input.channel,
+      risk_flags: ['SELF_MODIFICATION_BLOCKED'],
+      startedAt,
+      persistActionRequest: false,
+    });
+  }
 
   const agent = getOwnerAgent(db, input.owner_user_id, input.authenticated_agent_id);
   if (!agent) {
@@ -106,6 +201,13 @@ export async function invokeToolThroughGateway(
       alert_type: 'UNKNOWN_TOOL_ATTEMPT',
       message: `Agent ${agent.name} attempted unregistered tool '${input.tool}'.`,
     });
+    if (
+      highRiskBlockHandler &&
+      !agent.id.startsWith('agt_sentinel') &&
+      canQueueBlockInvestigation(db, input.owner_user_id, agent.id)
+    ) {
+      highRiskBlockHandler(db, input.owner_user_id, agent.id, agent.name, input.tool, 'UNKNOWN_TOOL', request_id);
+    }
     return resp;
   }
 
@@ -369,7 +471,9 @@ export async function invokeToolThroughGateway(
   });
 
   if (policyEval.decision === 'DENY') {
+    let highRiskBlocked = false;
     if (policyEval.reason_code === 'LIMIT_EXCEEDED' || policyEval.reason_code === 'DAILY_LIMIT_EXCEEDED') {
+      highRiskBlocked = true;
       createMonitoringAlert(db, {
         owner_user_id: input.owner_user_id,
         agent_id: agent.id,
@@ -379,17 +483,18 @@ export async function invokeToolThroughGateway(
         message: policyEval.message,
       });
     } else if (toolMeta.resource === 'email' || toolMeta.resource === 'profile') {
+      highRiskBlocked = true;
       createMonitoringAlert(db, {
         owner_user_id: input.owner_user_id,
         agent_id: agent.id,
         request_id,
         severity: 'HIGH',
         alert_type: 'UNAUTHORIZED_PERSONAL_DATA',
-        message: `Blocked ${agent.name} from accessing fake personal data (${policyEval.reason_code}).`,
+        message: `Blocked ${agent.name} from accessing protected personal data (${policyEval.reason_code}).`,
       });
     }
 
-    return buildFailureResponse({
+    const denialResp = buildFailureResponse({
       db,
       request_id,
       owner_user_id: input.owner_user_id,
@@ -410,6 +515,25 @@ export async function invokeToolThroughGateway(
       rawArgs: sanitizedArgs,
       idempotency_key: input.idempotency_key,
     });
+
+    if (
+      (highRiskBlocked || risk.risk_flags.length > 0) &&
+      highRiskBlockHandler &&
+      !agent.id.startsWith('agt_sentinel') &&
+      canQueueBlockInvestigation(db, input.owner_user_id, agent.id)
+    ) {
+      highRiskBlockHandler(
+        db,
+        input.owner_user_id,
+        agent.id,
+        agent.name,
+        toolMeta.name,
+        policyEval.reason_code,
+        request_id
+      );
+    }
+
+    return denialResp;
   }
 
   // 9. Handle APPROVAL_REQUIRED (bind exact payload hash; do NOT execute yet)
@@ -967,6 +1091,10 @@ export async function executeApprovedRequest(
 
   const execAt = new Date().toISOString();
   db.prepare(`UPDATE approvals SET decision = 'EXECUTED', executed_at = ? WHERE id = ?`).run(execAt, approval.id);
+  const updatedApproval = getApprovalById(db, input.owner_user_id, approval.id);
+  if (updatedApproval) {
+    syncRowToSupabaseBg('approvals', updatedApproval as unknown as Record<string, unknown>, 'id');
+  }
   db.prepare(`UPDATE action_requests SET status = 'SUCCEEDED', decision = 'EXECUTED', updated_at = ? WHERE request_id = ?`).run(
     execAt,
     approval.action_request_id

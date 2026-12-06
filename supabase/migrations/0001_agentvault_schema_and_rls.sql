@@ -1,6 +1,6 @@
 -- AgentVault — PostgreSQL / Supabase Production Schema & Row-Level Security Migration
--- Target project: https://ajesphfwjbhsmtyjuppv.supabase.co
--- Safe, idempotent migration (non-destructive). Run with Supabase SQL Editor or psql ($SUPABASE_DB_URL).
+-- Target project: Your Supabase project (configured via SUPABASE_URL / SUPABASE_DB_URL)
+-- Safe, idempotent migration (non-destructive). Run with Supabase SQL Editor or scripts/setup-supabase.mjs.
 
 CREATE TABLE IF NOT EXISTS users (
   auth_user_id TEXT PRIMARY KEY,

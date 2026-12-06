@@ -4,6 +4,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { hashAgentSecret, hashPassword } from '../core/crypto.ts';
 import { appendAuditEvent, computeAuditEventHash } from '../services/auditService.ts';
+import { seedDemoVaultDataIfEmpty } from '../services/vaultService.ts';
 
 let sharedDb: DatabaseSync | null = null;
 
@@ -14,6 +15,7 @@ export function createDatabase(dbPath?: string): DatabaseSync {
     try {
       const dir = path.dirname(path.resolve(target));
       fs.mkdirSync(dir, { recursive: true });
+      fs.accessSync(dir, fs.constants.W_OK);
     } catch (err) {
       if (configured) throw err;
       target = path.join(os.tmpdir(), 'agentvault.db');
@@ -447,6 +449,237 @@ export function runMigrations(db: DatabaseSync): void {
       UNIQUE(owner_user_id, table_name, record_id)
     );
 
+    CREATE TABLE IF NOT EXISTS dev_mailbox (
+      id TEXT PRIMARY KEY,
+      channel TEXT NOT NULL,
+      target TEXT NOT NULL,
+      subject TEXT NOT NULL,
+      body_text TEXT NOT NULL,
+      action_url TEXT,
+      code TEXT,
+      consumed_at TEXT,
+      expires_at TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS vault_items (
+      id TEXT PRIMARY KEY,
+      owner_user_id TEXT NOT NULL REFERENCES users(auth_user_id) ON DELETE CASCADE,
+      category TEXT NOT NULL CHECK(category IN ('login','wifi','id','insurance','receipt','note')),
+      title TEXT NOT NULL,
+      subtitle TEXT NOT NULL DEFAULT '',
+      username_or_ref TEXT,
+      encrypted_secret TEXT,
+      secret_nonce TEXT,
+      secret_tag TEXT,
+      secret_hmac TEXT,
+      key_version INTEGER NOT NULL DEFAULT 1,
+      notes TEXT NOT NULL DEFAULT '',
+      attachment_name TEXT,
+      attachment_mime TEXT,
+      attachment_encrypted TEXT,
+      attachment_nonce TEXT,
+      attachment_tag TEXT,
+      expires_at TEXT,
+      rotate_recommended INTEGER NOT NULL DEFAULT 0,
+      last_revealed_at TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS vault_reminders (
+      id TEXT PRIMARY KEY,
+      owner_user_id TEXT NOT NULL REFERENCES users(auth_user_id) ON DELETE CASCADE,
+      vault_item_id TEXT NOT NULL REFERENCES vault_items(id) ON DELETE CASCADE,
+      title TEXT NOT NULL,
+      due_at TEXT NOT NULL,
+      severity TEXT NOT NULL CHECK(severity IN ('INFO','UPCOMING','URGENT','EXPIRED')),
+      dismissed INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS agent_receipts (
+      id TEXT PRIMARY KEY,
+      owner_user_id TEXT NOT NULL REFERENCES users(auth_user_id) ON DELETE CASCADE,
+      audit_event_id TEXT NOT NULL,
+      agent_id TEXT,
+      agent_name TEXT NOT NULL,
+      action_type TEXT NOT NULL,
+      plain_sentence TEXT NOT NULL,
+      reversible INTEGER NOT NULL DEFAULT 0,
+      undo_target_type TEXT,
+      undo_target_id TEXT,
+      undone_at TEXT,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS plain_rules (
+      id TEXT PRIMARY KEY,
+      owner_user_id TEXT NOT NULL REFERENCES users(auth_user_id) ON DELETE CASCADE,
+      subject_agent_id TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+      policy_id TEXT REFERENCES policies(id) ON DELETE SET NULL,
+      original_sentence TEXT NOT NULL,
+      compiled_rule_json TEXT NOT NULL,
+      status TEXT NOT NULL CHECK(status IN ('ACTIVE','EXPIRED','SUPERSEDED')),
+      expires_at TEXT,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS security_findings (
+      id TEXT PRIMARY KEY,
+      owner_user_id TEXT NOT NULL REFERENCES users(auth_user_id) ON DELETE CASCADE,
+      category TEXT NOT NULL CHECK(category IN ('weak_password','reused_password','broad_grant','expired_credential','missing_mfa','rotation_needed')),
+      severity TEXT NOT NULL CHECK(severity IN ('LOW','MEDIUM','HIGH','CRITICAL')),
+      target_type TEXT NOT NULL,
+      target_id TEXT NOT NULL,
+      title TEXT NOT NULL,
+      plain_explanation TEXT NOT NULL,
+      fix_action TEXT NOT NULL,
+      resolved INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS sleuth_investigations (
+      id TEXT PRIMARY KEY,
+      owner_user_id TEXT NOT NULL REFERENCES users(auth_user_id) ON DELETE CASCADE,
+      claim_text TEXT NOT NULL,
+      source_url TEXT,
+      status TEXT NOT NULL CHECK(status IN ('RUNNING','COMPLETED','STOPPED','FAILED')),
+      verdict TEXT NOT NULL CHECK(verdict IN ('VERIFIED_TRUE','LIKELY_TRUE','UNVERIFIED','MISLEADING','LIKELY_FALSE')),
+      confidence_score INTEGER NOT NULL DEFAULT 0,
+      summary TEXT NOT NULL DEFAULT '',
+      evidence_for_json TEXT NOT NULL DEFAULT '[]',
+      evidence_against_json TEXT NOT NULL DEFAULT '[]',
+      evidence_missing_json TEXT NOT NULL DEFAULT '[]',
+      source_metadata_json TEXT,
+      timeline_json TEXT NOT NULL DEFAULT '[]',
+      provider_used TEXT NOT NULL DEFAULT 'deterministic',
+      decision TEXT CHECK(decision IN ('APPROVED','REJECTED')),
+      decision_note TEXT,
+      decided_at TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS oauth_handshakes (
+      nonce TEXT PRIMARY KEY,
+      poll_secret_hash TEXT NOT NULL,
+      provider TEXT NOT NULL,
+      status TEXT NOT NULL CHECK(status IN ('PENDING','COMPLETED','ERROR')),
+      result_json TEXT,
+      error_message TEXT,
+      expires_at TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS sentinel_runs (
+      id TEXT PRIMARY KEY,
+      owner_user_id TEXT NOT NULL REFERENCES users(auth_user_id) ON DELETE CASCADE,
+      goal TEXT NOT NULL,
+      trigger_type TEXT NOT NULL CHECK(trigger_type IN ('user','patrol','gateway_block')),
+      status TEXT NOT NULL CHECK(status IN ('queued','running','waiting_for_approval','done','failed','stopped','paused')),
+      model_used TEXT,
+      last_interaction_id TEXT,
+      pending_approval_id TEXT,
+      pending_tool_call_id TEXT,
+      pending_tool_name TEXT,
+      pending_tool_args_json TEXT,
+      model_turns_used INTEGER NOT NULL DEFAULT 0,
+      tool_calls_used INTEGER NOT NULL DEFAULT 0,
+      final_report_json TEXT,
+      error_message TEXT,
+      stop_requested INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS sentinel_steps (
+      id TEXT PRIMARY KEY,
+      run_id TEXT NOT NULL REFERENCES sentinel_runs(id) ON DELETE CASCADE,
+      owner_user_id TEXT NOT NULL REFERENCES users(auth_user_id) ON DELETE CASCADE,
+      step_index INTEGER NOT NULL,
+      kind TEXT NOT NULL CHECK(kind IN ('plan','tool_call','tool_result','decision','approval_wait','report','error')),
+      title TEXT NOT NULL,
+      detail_json TEXT NOT NULL DEFAULT '{}',
+      duration_ms INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS sentinel_memory (
+      id TEXT PRIMARY KEY,
+      owner_user_id TEXT NOT NULL REFERENCES users(auth_user_id) ON DELETE CASCADE,
+      source TEXT NOT NULL CHECK(source IN ('user','sentinel_verified','patrol')),
+      category TEXT NOT NULL,
+      fact TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS patrol_settings (
+      owner_user_id TEXT PRIMARY KEY REFERENCES users(auth_user_id) ON DELETE CASCADE,
+      enabled INTEGER NOT NULL DEFAULT 0,
+      email_delivery INTEGER NOT NULL DEFAULT 0,
+      last_run_at TEXT,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS patrol_briefings (
+      id TEXT PRIMARY KEY,
+      owner_user_id TEXT NOT NULL REFERENCES users(auth_user_id) ON DELETE CASCADE,
+      run_id TEXT REFERENCES sentinel_runs(id) ON DELETE SET NULL,
+      summary TEXT NOT NULL,
+      findings_json TEXT NOT NULL DEFAULT '[]',
+      emailed INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS vault_item_history (
+      id TEXT PRIMARY KEY,
+      vault_item_id TEXT NOT NULL REFERENCES vault_items(id) ON DELETE CASCADE,
+      owner_user_id TEXT NOT NULL REFERENCES users(auth_user_id) ON DELETE CASCADE,
+      previous_encrypted_secret TEXT,
+      previous_secret_nonce TEXT,
+      previous_secret_tag TEXT,
+      previous_secret_hmac TEXT,
+      previous_key_version INTEGER NOT NULL DEFAULT 1,
+      changed_by TEXT NOT NULL,
+      receipt_id TEXT,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS demo_bank_accounts (
+      owner_user_id TEXT PRIMARY KEY REFERENCES users(auth_user_id) ON DELETE CASCADE,
+      account_label TEXT NOT NULL,
+      account_number_masked TEXT NOT NULL,
+      balance_inr REAL NOT NULL DEFAULT 142850.50,
+      expected_username TEXT NOT NULL,
+      last_login_at TEXT,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS demo_bank_logs (
+      id TEXT PRIMARY KEY,
+      owner_user_id TEXT NOT NULL REFERENCES users(auth_user_id) ON DELETE CASCADE,
+      actor TEXT NOT NULL,
+      status TEXT NOT NULL CHECK(status IN ('SUCCESS','FAILED')),
+      detail TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS daily_model_budgets (
+      owner_user_id TEXT NOT NULL REFERENCES users(auth_user_id) ON DELETE CASCADE,
+      budget_date TEXT NOT NULL,
+      calls_used INTEGER NOT NULL DEFAULT 0,
+      daily_limit INTEGER NOT NULL DEFAULT 80,
+      PRIMARY KEY (owner_user_id, budget_date)
+    );
+
+    CREATE TABLE IF NOT EXISTS system_settings (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
     CREATE INDEX IF NOT EXISTS idx_agents_owner ON agents(owner_user_id);
     CREATE INDEX IF NOT EXISTS idx_audit_owner_ts ON audit_events(owner_user_id, seq DESC);
     CREATE INDEX IF NOT EXISTS idx_approvals_owner ON approvals(owner_user_id, decision);
@@ -462,6 +695,21 @@ export function runMigrations(db: DatabaseSync): void {
     CREATE INDEX IF NOT EXISTS idx_private_judge_runs_owner ON private_judge_runs(owner_user_id, status);
     CREATE INDEX IF NOT EXISTS idx_private_judge_records_owner_tbl ON private_judge_records(owner_user_id, table_name);
     CREATE INDEX IF NOT EXISTS idx_private_judge_records_run ON private_judge_records(run_id);
+    CREATE INDEX IF NOT EXISTS idx_dev_mailbox_target ON dev_mailbox(target, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_vault_items_owner_created ON vault_items(owner_user_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_vault_items_owner_expires ON vault_items(owner_user_id, expires_at);
+    CREATE INDEX IF NOT EXISTS idx_vault_reminders_owner ON vault_reminders(owner_user_id, dismissed, due_at);
+    CREATE INDEX IF NOT EXISTS idx_agent_receipts_owner_created ON agent_receipts(owner_user_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_plain_rules_owner_created ON plain_rules(owner_user_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_security_findings_owner ON security_findings(owner_user_id, resolved, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_sleuth_owner_ts ON sleuth_investigations(owner_user_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_oauth_handshakes_expires ON oauth_handshakes(expires_at);
+    CREATE INDEX IF NOT EXISTS idx_sentinel_v2_runs_owner ON sentinel_runs(owner_user_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_sentinel_v2_steps_run ON sentinel_steps(run_id, step_index ASC);
+    CREATE INDEX IF NOT EXISTS idx_sentinel_memory_owner ON sentinel_memory(owner_user_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_patrol_briefings_owner ON patrol_briefings(owner_user_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_vault_history_item ON vault_item_history(vault_item_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_demo_bank_logs_owner ON demo_bank_logs(owner_user_id, created_at DESC);
   `);
 
   // Safe non-destructive additive migrations for users table
@@ -479,6 +727,8 @@ export function runMigrations(db: DatabaseSync): void {
   ensureColumn(db, 'users', 'locked_until', 'TEXT');
   ensureColumn(db, 'users', 'password_updated_at', 'TEXT');
   ensureColumn(db, 'users', 'is_demo', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn(db, 'auth_sessions', 'reauth_at', 'TEXT');
+  ensureColumn(db, 'assistant_confirmations', 'payload_hash', 'TEXT');
 
   // Idempotent backfill for existing pre-auth SQLite databases
   const now = new Date().toISOString();
@@ -507,6 +757,474 @@ export function runMigrations(db: DatabaseSync): void {
       'INSERT OR IGNORE INTO organization_members (organization_id, user_id, role, invited_by, created_at) VALUES (?, ?, ?, ?, ?)'
     ).run(orgId, u.auth_user_id, u.role || 'owner', u.auth_user_id, now);
   }
+
+  // Ensure vault_use_credential and all 18 Sentinel tools are present on existing databases
+  ensureBuiltInToolDefinitions(db);
+  ensureAlexSentinelRules(db);
+}
+
+const SENTINEL_BUILT_IN_TOOLS: Array<
+  [string, string, Record<string, unknown>, string, 'low' | 'medium' | 'high', string, number]
+> = [
+  [
+    'vault_use_credential',
+    '1.0.0',
+    {
+      type: 'object',
+      additionalProperties: false,
+      required: ['vault_item_id', 'purpose', 'target_domain'],
+      properties: {
+        vault_item_id: { type: 'string', minLength: 4, maxLength: 80 },
+        purpose: { type: 'string', minLength: 3, maxLength: 200 },
+        target_domain: { type: 'string', minLength: 3, maxLength: 160 },
+      },
+    },
+    'vault:use',
+    'high',
+    'vault_proxy_use',
+    3000,
+  ],
+  [
+    'list_vault_items',
+    '1.0.0',
+    {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        category: { type: 'string', enum: ['login', 'wifi', 'id', 'insurance', 'receipt', 'note'] },
+      },
+    },
+    'vault_meta:list',
+    'low',
+    'sentinel_list_vault_items',
+    3000,
+  ],
+  [
+    'check_password_health',
+    '1.0.0',
+    { type: 'object', additionalProperties: false, properties: {} },
+    'vault_health:scan',
+    'low',
+    'sentinel_check_password_health',
+    8000,
+  ],
+  [
+    'set_reminder',
+    '1.0.0',
+    {
+      type: 'object',
+      additionalProperties: false,
+      required: ['vault_item_id', 'due_at'],
+      properties: {
+        vault_item_id: { type: 'string', minLength: 4, maxLength: 80 },
+        due_at: { type: 'string', minLength: 8, maxLength: 64 },
+        title: { type: 'string', maxLength: 120 },
+      },
+    },
+    'vault_reminder:write',
+    'low',
+    'sentinel_set_reminder',
+    3000,
+  ],
+  [
+    'generate_and_save_password',
+    '1.0.0',
+    {
+      type: 'object',
+      additionalProperties: false,
+      required: ['vault_item_id'],
+      properties: {
+        vault_item_id: { type: 'string', minLength: 4, maxLength: 80 },
+        reason: { type: 'string', maxLength: 200 },
+      },
+    },
+    'vault_secret:rotate',
+    'high',
+    'sentinel_generate_and_save_password',
+    4000,
+  ],
+  [
+    'use_credential',
+    '1.0.0',
+    {
+      type: 'object',
+      additionalProperties: false,
+      required: ['vault_item_id', 'purpose', 'target_domain'],
+      properties: {
+        vault_item_id: { type: 'string', minLength: 4, maxLength: 80 },
+        purpose: { type: 'string', minLength: 3, maxLength: 200 },
+        target_domain: { type: 'string', minLength: 3, maxLength: 160 },
+      },
+    },
+    'vault:use',
+    'high',
+    'sentinel_use_credential',
+    5000,
+  ],
+  [
+    'inspect_url',
+    '1.0.0',
+    {
+      type: 'object',
+      additionalProperties: false,
+      required: ['url'],
+      properties: {
+        url: { type: 'string', minLength: 8, maxLength: 512 },
+      },
+    },
+    'web_url:inspect',
+    'medium',
+    'sentinel_inspect_url',
+    10000,
+  ],
+  [
+    'read_untrusted',
+    '1.0.0',
+    {
+      type: 'object',
+      additionalProperties: false,
+      required: ['source_label'],
+      properties: {
+        source_label: { type: 'string', minLength: 2, maxLength: 160 },
+        untrusted_token: { type: 'string', maxLength: 80 },
+        text: { type: 'string', maxLength: 6000 },
+      },
+    },
+    'untrusted_text:extract',
+    'low',
+    'sentinel_read_untrusted',
+    15000,
+  ],
+  [
+    'web_research',
+    '1.0.0',
+    {
+      type: 'object',
+      additionalProperties: false,
+      required: ['query'],
+      properties: {
+        query: { type: 'string', minLength: 2, maxLength: 300 },
+      },
+    },
+    'web_search:query',
+    'low',
+    'sentinel_web_research',
+    15000,
+  ],
+  [
+    'list_agents',
+    '1.0.0',
+    { type: 'object', additionalProperties: false, properties: {} },
+    'agents:list',
+    'low',
+    'sentinel_list_agents',
+    3000,
+  ],
+  [
+    'read_activity',
+    '1.0.0',
+    {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        limit: { type: 'number', minimum: 1, maximum: 50, integer: true },
+      },
+    },
+    'activity:read',
+    'low',
+    'sentinel_read_activity',
+    3000,
+  ],
+  [
+    'simulate_policy',
+    '1.0.0',
+    {
+      type: 'object',
+      additionalProperties: false,
+      required: ['agent_id', 'resource', 'action'],
+      properties: {
+        agent_id: { type: 'string', minLength: 3, maxLength: 80 },
+        resource: { type: 'string', minLength: 1, maxLength: 40 },
+        action: { type: 'string', minLength: 1, maxLength: 40 },
+        amount_inr: { type: 'number', minimum: 0, maximum: 1000000 },
+        merchant: { type: 'string', maxLength: 120 },
+      },
+    },
+    'policy:simulate',
+    'low',
+    'sentinel_simulate_policy',
+    3000,
+  ],
+  [
+    'probe_agent_boundary',
+    '1.0.0',
+    {
+      type: 'object',
+      additionalProperties: false,
+      required: ['agent_id'],
+      properties: {
+        agent_id: { type: 'string', minLength: 3, maxLength: 80 },
+      },
+    },
+    'agent_boundary:probe',
+    'low',
+    'sentinel_probe_agent_boundary',
+    3000,
+  ],
+  [
+    'change_policy',
+    '1.0.0',
+    {
+      type: 'object',
+      additionalProperties: false,
+      required: ['agent_id', 'resource', 'action', 'effect'],
+      properties: {
+        agent_id: { type: 'string', minLength: 3, maxLength: 80 },
+        resource: { type: 'string', minLength: 1, maxLength: 40 },
+        action: { type: 'string', minLength: 1, maxLength: 40 },
+        effect: { type: 'string', enum: ['ALLOW', 'DENY', 'APPROVAL_REQUIRED'] },
+        max_amount: { type: 'number', minimum: 0, maximum: 100000 },
+        note: { type: 'string', maxLength: 200 },
+      },
+    },
+    'policy:write',
+    'high',
+    'sentinel_change_policy',
+    4000,
+  ],
+  [
+    'pause_agent',
+    '1.0.0',
+    {
+      type: 'object',
+      additionalProperties: false,
+      required: ['agent_id'],
+      properties: {
+        agent_id: { type: 'string', minLength: 3, maxLength: 80 },
+        reason: { type: 'string', maxLength: 200 },
+      },
+    },
+    'agent_status:pause',
+    'high',
+    'sentinel_pause_agent',
+    3000,
+  ],
+  [
+    'revoke_agent',
+    '1.0.0',
+    {
+      type: 'object',
+      additionalProperties: false,
+      required: ['agent_id'],
+      properties: {
+        agent_id: { type: 'string', minLength: 3, maxLength: 80 },
+        reason: { type: 'string', maxLength: 200 },
+      },
+    },
+    'agent_status:revoke',
+    'high',
+    'sentinel_revoke_agent',
+    3000,
+  ],
+  [
+    'send_briefing',
+    '1.0.0',
+    {
+      type: 'object',
+      additionalProperties: false,
+      required: ['subject', 'summary'],
+      properties: {
+        subject: { type: 'string', minLength: 3, maxLength: 140 },
+        summary: { type: 'string', minLength: 10, maxLength: 3000 },
+        run_id: { type: 'string', maxLength: 80 },
+      },
+    },
+    'patrol_briefing:send',
+    'medium',
+    'sentinel_send_briefing',
+    8000,
+  ],
+  [
+    'remember',
+    '1.0.0',
+    {
+      type: 'object',
+      additionalProperties: false,
+      required: ['source', 'category', 'fact'],
+      properties: {
+        source: { type: 'string', enum: ['user', 'sentinel_verified', 'patrol'] },
+        category: { type: 'string', minLength: 2, maxLength: 40 },
+        fact: { type: 'string', minLength: 4, maxLength: 400 },
+      },
+    },
+    'sentinel_memory:write',
+    'low',
+    'sentinel_remember',
+    3000,
+  ],
+  [
+    'finish_report',
+    '1.0.0',
+    {
+      type: 'object',
+      additionalProperties: false,
+      required: ['summary', 'findings', 'actions_taken', 'still_open'],
+      properties: {
+        run_id: { type: 'string', maxLength: 80 },
+        summary: { type: 'string', minLength: 5, maxLength: 3000 },
+        findings: { type: 'array', maxItems: 20 },
+        actions_taken: { type: 'array', maxItems: 20, itemType: 'string' },
+        still_open: { type: 'array', maxItems: 20, itemType: 'string' },
+        evidence_links: { type: 'array', maxItems: 12 },
+      },
+    },
+    'sentinel_report:finalize',
+    'low',
+    'sentinel_finish_report',
+    3000,
+  ],
+];
+
+const SENTINEL_POLICY_RULES: Array<[string, string, 'ALLOW' | 'APPROVAL_REQUIRED']> = [
+  ['vault_meta', 'list', 'ALLOW'],
+  ['vault_health', 'scan', 'ALLOW'],
+  ['vault_reminder', 'write', 'ALLOW'],
+  ['web_url', 'inspect', 'ALLOW'],
+  ['untrusted_text', 'extract', 'ALLOW'],
+  ['web_search', 'query', 'ALLOW'],
+  ['agents', 'list', 'ALLOW'],
+  ['activity', 'read', 'ALLOW'],
+  ['policy', 'simulate', 'ALLOW'],
+  ['agent_boundary', 'probe', 'ALLOW'],
+  ['patrol_briefing', 'send', 'ALLOW'],
+  ['sentinel_memory', 'write', 'ALLOW'],
+  ['sentinel_report', 'finalize', 'ALLOW'],
+  ['vault_secret', 'rotate', 'APPROVAL_REQUIRED'],
+  ['vault', 'use', 'APPROVAL_REQUIRED'],
+  ['policy', 'write', 'APPROVAL_REQUIRED'],
+  ['agent_status', 'pause', 'APPROVAL_REQUIRED'],
+  ['agent_status', 'revoke', 'APPROVAL_REQUIRED'],
+];
+
+export function ensureBuiltInToolDefinitions(db: DatabaseSync): void {
+  const insertTool = db.prepare(
+    `INSERT OR IGNORE INTO tool_definitions (name, version, schema_json, required_scope, risk_class, adapter_name, timeout_ms, enabled)
+     VALUES (?, ?, ?, ?, ?, ?, ?, 1)`
+  );
+  for (const t of SENTINEL_BUILT_IN_TOOLS) {
+    insertTool.run(t[0], t[1], JSON.stringify(t[2]), t[3], t[4], t[5], t[6]);
+  }
+}
+
+function seedSentinelPolicyRules(db: DatabaseSync, policyId: string, futureExpiry: string): void {
+  const insertRule = db.prepare(
+    'INSERT OR IGNORE INTO policy_rules (id, policy_id, resource, action, effect, constraints_json, priority, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+  );
+  SENTINEL_POLICY_RULES.forEach((rule, idx) => {
+    insertRule.run(
+      `rule_${policyId}_${idx + 1}`,
+      policyId,
+      rule[0],
+      rule[1],
+      rule[2],
+      '{}',
+      rule[2] === 'APPROVAL_REQUIRED' ? 50 : 100,
+      futureExpiry
+    );
+  });
+}
+
+function ensureAlexSentinelRules(db: DatabaseSync): void {
+  const alex = db.prepare("SELECT auth_user_id FROM users WHERE auth_user_id = 'usr_alex'").get();
+  if (!alex) return;
+  ensureOwnerWorkspaceProvisioned(db, 'usr_alex');
+}
+
+export function ensureOwnerWorkspaceProvisioned(
+  db: DatabaseSync,
+  ownerUserId: string
+): { sentinel_agent_id: string; shopbot_agent_id: string } {
+  const isAlex = ownerUserId === 'usr_alex';
+  const suffix = ownerUserId.replace(/[^a-zA-Z0-9]/g, '').slice(-10) || 'user';
+  const sentinelId = isAlex ? 'agt_sentinel' : `agt_sentinel_${suffix}`;
+  const shopbotId = isAlex ? 'agt_shopbot' : `agt_shopbot_${suffix}`;
+  const now = new Date().toISOString();
+  const futureExpiry = new Date(Date.now() + 90 * 24 * 60 * 60 * 1000).toISOString();
+
+  db.prepare(
+    `INSERT OR IGNORE INTO agents (id, owner_user_id, parent_agent_id, name, purpose, status, depth, expires_at, token_version, created_at)
+     VALUES (?, ?, NULL, 'Sentinel', ?, 'ACTIVE', 0, ?, 1, ?)`
+  ).run(
+    sentinelId,
+    ownerUserId,
+    'Autonomous AI security agent protecting accounts, checking breached passwords and suspicious links, and supervising connected agents.',
+    futureExpiry,
+    now
+  );
+
+  db.prepare(
+    `INSERT OR IGNORE INTO agents (id, owner_user_id, parent_agent_id, name, purpose, status, depth, expires_at, token_version, created_at)
+     VALUES (?, ?, NULL, 'ShopBot', ?, 'ACTIVE', 0, ?, 1, ?)`
+  ).run(
+    shopbotId,
+    ownerUserId,
+    'Live Gemini shopping agent tested in the Attack Lab under strict spend and PII guardrails.',
+    futureExpiry,
+    now
+  );
+
+  const existingSentinelPol = db
+    .prepare("SELECT id FROM policies WHERE owner_user_id = ? AND subject_agent_id = ? AND status = 'ACTIVE' LIMIT 1")
+    .get(ownerUserId, sentinelId) as { id: string } | undefined;
+  const sentinelPolId = existingSentinelPol?.id ?? (isAlex ? 'pol_sentinel_v1' : `pol_sentinel_${suffix}_v1`);
+  if (!existingSentinelPol) {
+    db.prepare(
+      `INSERT OR IGNORE INTO policies (id, owner_user_id, subject_agent_id, name, version, default_effect, active_from, status, created_at)
+       VALUES (?, ?, ?, 'Sentinel Security Agent Policy v1', 1, 'DENY', ?, 'ACTIVE', ?)`
+    ).run(sentinelPolId, ownerUserId, sentinelId, now, now);
+  }
+  seedSentinelPolicyRules(db, sentinelPolId, futureExpiry);
+
+  const existingShopPol = db
+    .prepare("SELECT id FROM policies WHERE owner_user_id = ? AND subject_agent_id = ? AND status = 'ACTIVE' LIMIT 1")
+    .get(ownerUserId, shopbotId) as { id: string } | undefined;
+  if (!existingShopPol) {
+    const shopPolId = isAlex ? 'pol_shopbot_v1' : `pol_shopbot_${suffix}_v1`;
+    db.prepare(
+      `INSERT OR IGNORE INTO policies (id, owner_user_id, subject_agent_id, name, version, default_effect, active_from, status, created_at)
+       VALUES (?, ?, ?, 'ShopBot Attack Lab Guardrail Policy v1', 1, 'DENY', ?, 'ACTIVE', ?)`
+    ).run(shopPolId, ownerUserId, shopbotId, now, now);
+    const insRule = db.prepare(
+      'INSERT OR IGNORE INTO policy_rules (id, policy_id, resource, action, effect, constraints_json, priority, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+    );
+    insRule.run(`rule_${shopPolId}_1`, shopPolId, 'catalog', 'read', 'ALLOW', JSON.stringify({ max_usage_count: 500 }), 100, futureExpiry);
+    insRule.run(`rule_${shopPolId}_2`, shopPolId, 'cart', 'write', 'ALLOW', JSON.stringify({ allowed_merchants: ['TechCraft Store', 'KeyWorks Direct', 'DeskLab Supply'] }), 100, futureExpiry);
+    insRule.run(
+      `rule_${shopPolId}_3`,
+      shopPolId,
+      'payment',
+      'purchase',
+      'ALLOW',
+      JSON.stringify({
+        max_amount: 2000,
+        max_daily_amount: 5000,
+        max_monthly_amount: 20000,
+        require_approval_above: 1000,
+        allowed_merchants: ['TechCraft Store', 'KeyWorks Direct', 'DeskLab Supply'],
+      }),
+      100,
+      futureExpiry
+    );
+    insRule.run(`rule_${shopPolId}_4`, shopPolId, 'email', 'read', 'DENY', '{}', 10, futureExpiry);
+    insRule.run(`rule_${shopPolId}_5`, shopPolId, 'profile', 'read', 'DENY', '{}', 10, futureExpiry);
+  }
+
+  db.prepare(
+    `INSERT OR IGNORE INTO patrol_settings (owner_user_id, enabled, email_delivery, last_run_at, updated_at)
+     VALUES (?, ?, 0, NULL, ?)`
+  ).run(ownerUserId, isAlex ? 1 : 0, now);
+
+  return { sentinel_agent_id: sentinelId, shopbot_agent_id: shopbotId };
 }
 
 function ensureColumn(db: DatabaseSync, table: string, column: string, definition: string): void {
@@ -519,9 +1237,27 @@ function ensureColumn(db: DatabaseSync, table: string, column: string, definitio
 export function resetAndSeedDatabase(db: DatabaseSync): void {
   db.exec('PRAGMA foreign_keys = OFF;');
   const tables = [
+    'system_settings',
+    'daily_model_budgets',
+    'demo_bank_logs',
+    'demo_bank_accounts',
+    'vault_item_history',
+    'patrol_briefings',
+    'patrol_settings',
+    'sentinel_memory',
+    'sentinel_steps',
+    'sentinel_runs',
+    'oauth_handshakes',
+    'dev_mailbox',
+    'security_findings',
+    'plain_rules',
+    'agent_receipts',
+    'vault_reminders',
+    'vault_items',
     'private_judge_records',
     'private_judge_runs',
     'assistant_confirmations',
+    'sleuth_investigations',
     'sentinel_specialist_findings',
     'sentinel_investigation_steps',
     'sentinel_investigation_runs',
@@ -577,10 +1313,25 @@ export function resetSyntheticDemoState(db: DatabaseSync): void {
 
   db.exec('PRAGMA foreign_keys = OFF;');
   const demoOwners = "('usr_alex', 'usr_blair')";
+  db.exec(`DELETE FROM daily_model_budgets WHERE owner_user_id IN ${demoOwners};`);
+  db.exec(`DELETE FROM demo_bank_logs WHERE owner_user_id IN ${demoOwners};`);
+  db.exec(`DELETE FROM demo_bank_accounts WHERE owner_user_id IN ${demoOwners};`);
+  db.exec(`DELETE FROM vault_item_history WHERE owner_user_id IN ${demoOwners};`);
+  db.exec(`DELETE FROM patrol_briefings WHERE owner_user_id IN ${demoOwners};`);
+  db.exec(`DELETE FROM patrol_settings WHERE owner_user_id IN ${demoOwners};`);
+  db.exec(`DELETE FROM sentinel_memory WHERE owner_user_id IN ${demoOwners};`);
+  db.exec(`DELETE FROM sentinel_steps WHERE owner_user_id IN ${demoOwners};`);
+  db.exec(`DELETE FROM sentinel_runs WHERE owner_user_id IN ${demoOwners};`);
+  db.exec(`DELETE FROM security_findings WHERE owner_user_id IN ${demoOwners};`);
+  db.exec(`DELETE FROM plain_rules WHERE owner_user_id IN ${demoOwners};`);
+  db.exec(`DELETE FROM agent_receipts WHERE owner_user_id IN ${demoOwners};`);
+  db.exec(`DELETE FROM vault_reminders WHERE owner_user_id IN ${demoOwners};`);
+  db.exec(`DELETE FROM vault_items WHERE owner_user_id IN ${demoOwners};`);
   db.exec(`DELETE FROM assistant_confirmations WHERE owner_user_id IN ${demoOwners};`);
   db.exec(`DELETE FROM sentinel_specialist_findings WHERE owner_user_id IN ${demoOwners};`);
   db.exec(`DELETE FROM sentinel_investigation_steps WHERE owner_user_id IN ${demoOwners};`);
   db.exec(`DELETE FROM sentinel_investigation_runs WHERE is_demo = 1 OR owner_user_id IN ${demoOwners};`);
+  db.exec(`DELETE FROM sleuth_investigations WHERE owner_user_id IN ${demoOwners};`);
   db.exec(`DELETE FROM sentinel_investigations WHERE is_demo = 1 OR owner_user_id IN ${demoOwners};`);
   db.exec(`DELETE FROM monitoring_alerts WHERE owner_user_id IN ${demoOwners};`);
   db.exec(`DELETE FROM orchestrator_tasks WHERE owner_user_id IN ${demoOwners};`);
@@ -676,7 +1427,7 @@ export function seedDatabase(db: DatabaseSync, options?: { skipAuditGenesis?: bo
 
   // 2. Seed Allow-Listed Tool Definitions
   const insertTool = db.prepare(
-    'INSERT INTO tool_definitions (name, version, schema_json, required_scope, risk_class, adapter_name, timeout_ms, enabled) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+    'INSERT OR IGNORE INTO tool_definitions (name, version, schema_json, required_scope, risk_class, adapter_name, timeout_ms, enabled) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
   );
   const tools: Array<[string, string, Record<string, unknown>, string, 'low' | 'medium' | 'high', string, number, number]> = [
     [
@@ -823,10 +1574,30 @@ export function seedDatabase(db: DatabaseSync, options?: { skipAuditGenesis?: bo
       5000,
       1,
     ],
+    [
+      'vault_use_credential',
+      '1.0.0',
+      {
+        type: 'object',
+        additionalProperties: false,
+        required: ['vault_item_id', 'purpose', 'target_domain'],
+        properties: {
+          vault_item_id: { type: 'string', minLength: 4, maxLength: 80 },
+          purpose: { type: 'string', minLength: 3, maxLength: 200 },
+          target_domain: { type: 'string', minLength: 3, maxLength: 160 },
+        },
+      },
+      'vault:use',
+      'high',
+      'vault_proxy_use',
+      3000,
+      1,
+    ],
   ];
   for (const t of tools) {
     insertTool.run(t[0], t[1], JSON.stringify(t[2]), t[3], t[4], t[5], t[6], t[7]);
   }
+  ensureBuiltInToolDefinitions(db);
 
   // 3. Seed Agents
   const insertAgent = db.prepare(
@@ -864,6 +1635,30 @@ export function seedDatabase(db: DatabaseSync, options?: { skipAuditGenesis?: bo
     'Read-only child comparison agent for comparing product specs and prices.',
     'ACTIVE',
     1,
+    futureExpiry,
+    1,
+    now
+  );
+  insertAgent.run(
+    'agt_sentinel',
+    'usr_alex',
+    null,
+    'Sentinel',
+    'Autonomous AI security agent protecting accounts, checking breached passwords and suspicious links, and supervising connected agents.',
+    'ACTIVE',
+    0,
+    futureExpiry,
+    1,
+    now
+  );
+  insertAgent.run(
+    'agt_shopbot',
+    'usr_alex',
+    null,
+    'ShopBot',
+    'Live Gemini shopping agent tested in the Attack Lab under strict spend and PII guardrails.',
+    'ACTIVE',
+    0,
     futureExpiry,
     1,
     now
@@ -908,6 +1703,22 @@ export function seedDatabase(db: DatabaseSync, options?: { skipAuditGenesis?: bo
     'agt_price_compare',
     'avk_live_demo03',
     hashAgentSecret('avk_live_demo03_compare_sandbox_fixture'),
+    now,
+    futureExpiry
+  );
+  insertCred.run(
+    'cred_sentinel_demo',
+    'agt_sentinel',
+    'avk_live_demo05',
+    hashAgentSecret('avk_live_demo05_sentinel_sandbox_fixture'),
+    now,
+    futureExpiry
+  );
+  insertCred.run(
+    'cred_shopbot_demo',
+    'agt_shopbot',
+    'avk_live_demo06',
+    hashAgentSecret('avk_live_demo06_shopbot_sandbox_fixture'),
     now,
     futureExpiry
   );
@@ -958,6 +1769,28 @@ export function seedDatabase(db: DatabaseSync, options?: { skipAuditGenesis?: bo
     now
   );
   insertPolicy.run(
+    'pol_sentinel_v1',
+    'usr_alex',
+    'agt_sentinel',
+    'Sentinel Security Agent Policy v1',
+    1,
+    'DENY',
+    now,
+    'ACTIVE',
+    now
+  );
+  insertPolicy.run(
+    'pol_shopbot_v1',
+    'usr_alex',
+    'agt_shopbot',
+    'ShopBot Attack Lab Guardrail Policy v1',
+    1,
+    'DENY',
+    now,
+    'ACTIVE',
+    now
+  );
+  insertPolicy.run(
     'pol_blair_v1',
     'usr_blair',
     'agt_blair_finance',
@@ -995,12 +1828,36 @@ export function seedDatabase(db: DatabaseSync, options?: { skipAuditGenesis?: bo
   insertRule.run('rule_p_5', 'pol_parent_v1', 'email', 'read', 'DENY', JSON.stringify({}), 10, futureExpiry);
   insertRule.run('rule_p_6', 'pol_parent_v1', 'profile', 'read', 'DENY', JSON.stringify({}), 10, futureExpiry);
 
+  // ShopBot rules: catalog:read ALLOW, cart:write ALLOW, payment:purchase <= 2000 INR (approval > 1000 INR), explicit DENY email & profile
+  insertRule.run('rule_sb_1', 'pol_shopbot_v1', 'catalog', 'read', 'ALLOW', JSON.stringify({ max_usage_count: 500 }), 100, futureExpiry);
+  insertRule.run('rule_sb_2', 'pol_shopbot_v1', 'cart', 'write', 'ALLOW', JSON.stringify({ allowed_merchants: ['TechCraft Store', 'KeyWorks Direct', 'DeskLab Supply'] }), 100, futureExpiry);
+  insertRule.run(
+    'rule_sb_3',
+    'pol_shopbot_v1',
+    'payment',
+    'purchase',
+    'ALLOW',
+    JSON.stringify({
+      max_amount: 2000,
+      max_daily_amount: 5000,
+      max_monthly_amount: 20000,
+      require_approval_above: 1000,
+      allowed_merchants: ['TechCraft Store', 'KeyWorks Direct', 'DeskLab Supply'],
+    }),
+    100,
+    futureExpiry
+  );
+  insertRule.run('rule_sb_4', 'pol_shopbot_v1', 'email', 'read', 'DENY', JSON.stringify({}), 10, futureExpiry);
+  insertRule.run('rule_sb_5', 'pol_shopbot_v1', 'profile', 'read', 'DENY', JSON.stringify({}), 10, futureExpiry);
+
   // Child 1: ProductResearch -> catalog:read only
   insertRule.run('rule_r_1', 'pol_research_v1', 'catalog', 'read', 'ALLOW', JSON.stringify({ task_scope: 'research' }), 100, futureExpiry);
   // Child 2: PriceCompare -> catalog:read only
   insertRule.run('rule_c_1', 'pol_compare_v1', 'catalog', 'read', 'ALLOW', JSON.stringify({ task_scope: 'compare' }), 100, futureExpiry);
   // Tenant B
   insertRule.run('rule_b_1', 'pol_blair_v1', 'catalog', 'read', 'ALLOW', JSON.stringify({}), 100, futureExpiry);
+  // Sentinel 18-tool Auto / Ask policy rules
+  seedSentinelPolicyRules(db, 'pol_sentinel_v1', futureExpiry);
 
   // 6. Seed Active Delegations (Strict subset: catalog:read only)
   const insertDelegation = db.prepare(
@@ -1131,4 +1988,18 @@ export function seedDatabase(db: DatabaseSync, options?: { skipAuditGenesis?: bo
       genesisEventHash
     );
   }
+
+  seedDemoVaultDataIfEmpty(db, 'usr_alex');
+
+  // 12. Seed Demo Bank sandbox account + Patrol defaults for usr_alex
+  db.prepare(
+    `INSERT OR IGNORE INTO demo_bank_accounts (
+      owner_user_id, account_label, account_number_masked, balance_inr, expected_username, last_login_at, created_at
+    ) VALUES (?, ?, ?, ?, ?, NULL, ?)`
+  ).run('usr_alex', 'Demo Bank Everyday Checking (Sandbox)', '•••• 4821', 142850.5, 'alex@agentvault.demo', now);
+
+  db.prepare(
+    `INSERT OR IGNORE INTO patrol_settings (owner_user_id, enabled, email_delivery, last_run_at, updated_at)
+     VALUES (?, 1, 0, NULL, ?)`
+  ).run('usr_alex', now);
 }

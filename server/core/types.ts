@@ -78,7 +78,9 @@ export type ReasonCode =
   | 'AUDIT_WRITE_FAILED'
   | 'ADAPTER_EXECUTION_ERROR'
   | 'TOOL_TIMEOUT'
-  | 'OWNER_MISMATCH';
+  | 'OWNER_MISMATCH'
+  | 'KILL_SWITCH_ACTIVE'
+  | 'SELF_MODIFICATION_BLOCKED';
 
 export interface PolicyConstraints {
   task_scope?: string;

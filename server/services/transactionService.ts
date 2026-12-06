@@ -1,6 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { computePayloadHash, generateId } from '../core/crypto.ts';
 import type { ReasonCode } from '../core/types.ts';
+import { syncRowToSupabaseBg } from '../db/supabaseStore.ts';
 import { appendAuditEvent } from './auditService.ts';
 import { createMonitoringAlert } from './monitoringService.ts';
 
@@ -215,7 +216,7 @@ export function createBoundApprovalRequest(
 ): ApprovalRecord {
   const id = generateId('apr');
   const now = new Date().toISOString();
-  const ttlMin = Math.min(Math.max(input.ttl_minutes ?? 30, 1), 1440);
+  const ttlMin = Math.min(Math.max(input.ttl_minutes ?? 10, 1), 1440);
   const expires_at = new Date(Date.now() + ttlMin * 60_000).toISOString();
 
   db.prepare(
@@ -241,7 +242,9 @@ export function createBoundApprovalRequest(
     now
   );
 
-  return getApprovalById(db, input.owner_user_id, id)!;
+  const created = getApprovalById(db, input.owner_user_id, id)!;
+  syncRowToSupabaseBg('approvals', created as unknown as Record<string, unknown>, 'id');
+  return created;
 }
 
 export function getApprovalById(
@@ -296,6 +299,13 @@ export function decideApproval(
   if (!existing) {
     return { ok: false, reason_code: 'APPROVAL_NOT_FOUND', message: 'Approval request not found for owner.' };
   }
+  if (ownerUserId === existing.agent_id) {
+    return {
+      ok: false,
+      reason_code: 'SELF_MODIFICATION_BLOCKED',
+      message: 'An agent cannot approve its own approval request.',
+    };
+  }
   if (existing.decision !== 'PENDING') {
     return {
       ok: false,
@@ -306,6 +316,8 @@ export function decideApproval(
   const now = new Date().toISOString();
   if (existing.expires_at <= now) {
     db.prepare(`UPDATE approvals SET decision = 'EXPIRED', decided_at = ? WHERE id = ?`).run(now, approvalId);
+    const expired = getApprovalById(db, ownerUserId, approvalId);
+    if (expired) syncRowToSupabaseBg('approvals', expired as unknown as Record<string, unknown>, 'id');
     return { ok: false, reason_code: 'APPROVAL_EXPIRED', message: 'Approval request expired before decision.' };
   }
 
@@ -344,7 +356,9 @@ export function decideApproval(
     throw err;
   }
 
-  return { ok: true, approval: getApprovalById(db, ownerUserId, approvalId)! };
+  const updated = getApprovalById(db, ownerUserId, approvalId)!;
+  syncRowToSupabaseBg('approvals', updated as unknown as Record<string, unknown>, 'id');
+  return { ok: true, approval: updated };
 }
 
 /**

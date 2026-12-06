@@ -1,10 +1,13 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import { getCleanEnv, getEffectiveAppUrl, getGoogleOAuthCredentials } from '../core/env.ts';
 import { getFreeDeliveryConfig } from './freeDeliveryService.ts';
 
 export type MethodCapabilityStatus =
   | 'operational'
   | 'requires_credentials'
   | 'requires_provider_config';
+
+export type GoogleOAuthMode = 'direct_google' | 'supabase_oauth' | 'disabled';
 
 export interface AuthMethodCapability {
   id:
@@ -33,6 +36,7 @@ export interface AuthCapabilitiesReport {
   supabase_reachable: boolean;
   supabase_key_invalid?: boolean;
   active_auth_backend: 'supabase_auth_and_sqlite' | 'standalone_sqlite_with_totp';
+  google_oauth_mode: GoogleOAuthMode;
   app_url: string;
   callback_urls: {
     app_oauth_callback: string;
@@ -41,7 +45,7 @@ export interface AuthCapabilitiesReport {
   free_otp: {
     email_otp_free_ready: boolean;
     mobile_linked_email_otp_ready: boolean;
-    email_delivery_engine: 'resend' | 'smtp' | 'supabase_email' | 'unconfigured';
+    email_delivery_engine: 'resend' | 'smtp' | 'supabase_email' | 'dev_mailbox' | 'unconfigured';
     free_sms_gateway_ready: boolean;
     free_sms_engine: 'free_sms_webhook' | 'textbelt' | 'supabase_phone' | 'none';
   };
@@ -55,7 +59,6 @@ export interface AuthCapabilitiesReport {
   checked_at: string;
 }
 
-const DEFAULT_SUPABASE_URL = 'https://ajesphfwjbhsmtyjuppv.supabase.co';
 const SUPPORTED_FREE_SMS_PROVIDERS = [
   'Mobile-Linked Free Email OTP ($0)',
   'Free Android SMS Gateway (FREE_SMS_WEBHOOK_URL)',
@@ -63,12 +66,20 @@ const SUPPORTED_FREE_SMS_PROVIDERS = [
   'Textbelt Free Daily SMS (TEXTBELT_API_KEY=textbelt)',
 ];
 
+export function isDevMailboxEnabled(): boolean {
+  if (process.env.NODE_ENV === 'production') {
+    return false;
+  }
+  const flag = getCleanEnv('DEV_MAILBOX_ENABLED').toLowerCase();
+  return flag !== 'false' && flag !== '0';
+}
+
 export function getSupabaseConfig() {
-  const url = (process.env.SUPABASE_URL?.trim() || DEFAULT_SUPABASE_URL).replace(/\/+$/, '');
-  const hasExplicitUrl = Boolean(process.env.SUPABASE_URL?.trim());
-  const anonKey = process.env.SUPABASE_ANON_KEY?.trim() || '';
-  const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim() || '';
-  const appUrl = (process.env.APP_URL?.trim() || 'http://localhost:3000').replace(/\/+$/, '');
+  const url = getCleanEnv('SUPABASE_URL').replace(/\/+$/, '');
+  const hasExplicitUrl = Boolean(url);
+  const anonKey = getCleanEnv('SUPABASE_ANON_KEY');
+  const serviceRoleKey = getCleanEnv('SUPABASE_SERVICE_ROLE_KEY');
+  const appUrl = getEffectiveAppUrl();
   return {
     url,
     hasExplicitUrl,
@@ -79,9 +90,22 @@ export function getSupabaseConfig() {
   };
 }
 
+export function resolveGoogleOAuthMode(opts?: {
+  supabaseGoogleEnabled?: boolean;
+}): GoogleOAuthMode {
+  const { clientId, clientSecret } = getGoogleOAuthCredentials();
+  if (clientId && clientSecret) {
+    return 'direct_google';
+  }
+  if (opts?.supabaseGoogleEnabled) {
+    return 'supabase_oauth';
+  }
+  return 'disabled';
+}
+
 export function createSupabaseAnonClient(): SupabaseClient | null {
   const cfg = getSupabaseConfig();
-  if (!cfg.anonKey) return null;
+  if (!cfg.configured) return null;
   return createClient(cfg.url, cfg.anonKey, {
     auth: {
       persistSession: false,
@@ -93,7 +117,7 @@ export function createSupabaseAnonClient(): SupabaseClient | null {
 
 export function createSupabaseAdminClient(): SupabaseClient | null {
   const cfg = getSupabaseConfig();
-  if (!cfg.serviceRoleKey) return null;
+  if (!cfg.url || !cfg.serviceRoleKey) return null;
   return createClient(cfg.url, cfg.serviceRoleKey, {
     auth: {
       persistSession: false,
@@ -120,7 +144,7 @@ async function fetchSupabaseAuthSettings(url: string, anonKey: string): Promise<
   keyInvalid: boolean;
   settings: SupabaseAuthSettingsResponse | null;
 }> {
-  if (!anonKey) {
+  if (!url || !anonKey) {
     return { reachable: false, keyInvalid: false, settings: null };
   }
   try {
@@ -148,9 +172,9 @@ async function fetchSupabaseAuthSettings(url: string, anonKey: string): Promise<
 export async function getAuthCapabilities(requestOrigin?: string): Promise<AuthCapabilitiesReport> {
   const cfg = getSupabaseConfig();
   const freeCfg = getFreeDeliveryConfig();
-  const effectiveAppUrl = (process.env.APP_URL?.trim() || requestOrigin || 'http://localhost:3000').replace(/\/+$/, '');
+  const effectiveAppUrl = getEffectiveAppUrl(requestOrigin);
   const appCallback = `${effectiveAppUrl}/auth/callback`;
-  const supabaseCallback = `${cfg.url}/auth/v1/callback`;
+  const supabaseCallback = cfg.url ? `${cfg.url}/auth/v1/callback` : 'https://<your-project-ref>.supabase.co/auth/v1/callback';
 
   const { reachable, keyInvalid, settings } = await fetchSupabaseAuthSettings(cfg.url, cfg.anonKey);
 
@@ -175,20 +199,29 @@ export async function getAuthCapabilities(requestOrigin?: string): Promise<AuthC
           ? 'Supabase Free Phone Auth'
           : null;
 
-  const googleDirect = Boolean(process.env.GOOGLE_OAUTH_CLIENT_ID?.trim() && process.env.GOOGLE_OAUTH_CLIENT_SECRET?.trim());
-  const githubDirect = Boolean(process.env.GITHUB_OAUTH_CLIENT_ID?.trim() && process.env.GITHUB_OAUTH_CLIENT_SECRET?.trim());
   const supabaseGoogleEnabled = Boolean(cfg.configured && reachable && settings?.external?.google);
+  const googleOAuthMode = resolveGoogleOAuthMode({ supabaseGoogleEnabled });
+  const googleOperational = googleOAuthMode !== 'disabled';
+
+  const githubDirect = Boolean(getCleanEnv('GITHUB_OAUTH_CLIENT_ID') && getCleanEnv('GITHUB_OAUTH_CLIENT_SECRET'));
   const supabaseGithubEnabled = Boolean(cfg.configured && reachable && settings?.external?.github);
 
   const emailDeliveryViaSupabase = Boolean(cfg.configured && reachable && settings?.external?.email !== false);
-  const emailOtpOperational = Boolean(freeCfg.directEmailConfigured || emailDeliveryViaSupabase);
+  const devMailboxActive = isDevMailboxEnabled();
+  const emailOtpOperational = Boolean(freeCfg.directEmailConfigured || emailDeliveryViaSupabase || devMailboxActive);
   const emailDeliveryEngine: AuthCapabilitiesReport['free_otp']['email_delivery_engine'] = freeCfg.resendConfigured
     ? 'resend'
     : freeCfg.smtpConfigured
       ? 'smtp'
       : emailDeliveryViaSupabase
         ? 'supabase_email'
-        : 'unconfigured';
+        : devMailboxActive
+          ? 'dev_mailbox'
+          : 'unconfigured';
+
+  const passwordResetOperational = Boolean(
+    freeCfg.directEmailConfigured || emailDeliveryViaSupabase || devMailboxActive
+  );
 
   const missingSupabaseEnv: string[] = [];
   if (!cfg.hasExplicitUrl) missingSupabaseEnv.push('SUPABASE_URL');
@@ -201,6 +234,7 @@ export async function getAuthCapabilities(requestOrigin?: string): Promise<AuthC
     supabase_reachable: reachable,
     supabase_key_invalid: keyInvalid,
     active_auth_backend: cfg.configured && reachable ? 'supabase_auth_and_sqlite' : 'standalone_sqlite_with_totp',
+    google_oauth_mode: googleOAuthMode,
     app_url: effectiveAppUrl,
     callback_urls: {
       app_oauth_callback: appCallback,
@@ -219,7 +253,7 @@ export async function getAuthCapabilities(requestOrigin?: string): Promise<AuthC
       supported_providers: SUPPORTED_FREE_SMS_PROVIDERS,
       detail: smsConfigured
         ? `Free SMS OTP active via ${selectedSmsLabel} (zero paid Twilio required).`
-        : 'Direct SMS requires a free SMS gateway (FREE_SMS_WEBHOOK_URL via Android TextBee/Traccar, TEXTBELT_API_KEY=textbelt, or Supabase Free Test Phone Numbers). Mobile-linked Free Email OTP requires zero SMS setup.',
+        : 'Direct SMS requires a free SMS gateway (FREE_SMS_WEBHOOK_URL, TEXTBELT_API_KEY, or Supabase Phone Auth).',
     },
     methods: {
       email_password: {
@@ -230,128 +264,145 @@ export async function getAuthCapabilities(requestOrigin?: string): Promise<AuthC
         operational: true,
         reason:
           cfg.configured && reachable
-            ? 'Verified live Supabase Auth email/password sign-up and sign-in with local session tracking.'
+            ? 'Verified live Supabase Auth email/password sign-up and sign-in with synchronized local session store.'
             : keyInvalid
               ? 'Operational via local scrypt + HMAC-JWT engine (configured SUPABASE_ANON_KEY was rejected by Supabase with 401).'
               : 'Operational using server-side scrypt password hashing, brute-force lockout, and revocable session JWTs.',
       },
       email_otp: {
         id: 'email_otp',
-        label: 'Free Email & Mobile-Lookup OTP',
+        label: 'Email OTP',
         provider:
           emailDeliveryEngine === 'resend'
-            ? 'Resend Free Email OTP (6-digit)'
+            ? 'Resend Email OTP (6-digit)'
             : emailDeliveryEngine === 'smtp'
-              ? 'Free SMTP Email OTP (6-digit)'
+              ? 'SMTP Email OTP (6-digit)'
               : emailDeliveryEngine === 'supabase_email'
-                ? 'Supabase Free Email OTP (+ Mobile-Linked Email)'
-                : 'Email OTP (Unconfigured)',
+                ? 'Supabase Email OTP'
+                : emailDeliveryEngine === 'dev_mailbox'
+                  ? 'Local Dev Mail Sink (non-production)'
+                  : 'Email OTP (Unconfigured)',
         status: emailOtpOperational ? 'operational' : 'requires_credentials',
         operational: emailOtpOperational,
         reason:
           emailDeliveryEngine === 'smtp' || emailDeliveryEngine === 'resend'
-            ? `Operational for free via ${emailDeliveryEngine.toUpperCase()} 6-digit OTPs (works with Email OR Registered Mobile Number).`
+            ? `Operational via ${emailDeliveryEngine.toUpperCase()} 6-digit single-use OTPs.`
             : emailDeliveryEngine === 'supabase_email'
-              ? 'Operational for free via Supabase Auth Email (supports direct Email OR Registered Mobile Number -> Linked Email OTP).'
-              : 'Requires SUPABASE_ANON_KEY or free Gmail SMTP (SMTP_HOST, SMTP_USER, SMTP_PASS) / RESEND_API_KEY.',
+              ? 'Operational via Supabase Auth Email OTP.'
+              : emailDeliveryEngine === 'dev_mailbox'
+                ? 'Operational locally via non-production Dev Mail Sink (/v1/dev/mailbox). Configure SMTP or Resend for real email delivery.'
+                : 'Requires SMTP (SMTP_HOST, SMTP_USER, SMTP_PASS), RESEND_API_KEY, or Supabase Auth.',
         missing_env: emailOtpOperational ? [] : ['SMTP_HOST', 'SMTP_USER', 'SMTP_PASS'],
         setup_steps: [
-          'For guaranteed 6-digit numeric Email OTPs at $0 cost: set SMTP_HOST=smtp.gmail.com, SMTP_PORT=465, SMTP_USER, and a Gmail App Password in SMTP_PASS (or free RESEND_API_KEY).',
-          'Or use Supabase Auth Email (already free): add {{ .Token }} to the Supabase Magic Link email template, or simply click the delivered login link.',
+          'For free 6-digit Email OTPs: set SMTP_HOST=smtp.gmail.com, SMTP_PORT=465, SMTP_USER, and a Gmail App Password in SMTP_PASS (or set RESEND_API_KEY).',
+          'Or configure Supabase Auth Email in your own Supabase project.',
         ],
       },
       phone_otp: {
         id: 'phone_otp',
-        label: 'Free Mobile SMS OTP (Zero Twilio)',
-        provider: selectedSmsLabel ?? 'Free Android SMS Gateway / Textbelt / Test Numbers',
+        label: 'Mobile SMS OTP',
+        provider: selectedSmsLabel ?? 'Not configured',
         status: smsConfigured ? 'operational' : 'requires_provider_config',
         operational: smsConfigured,
         reason: smsConfigured
-          ? `Operational at $0 cost via ${selectedSmsLabel}.`
-          : 'Direct SMS to handset requires a free SMS gateway (no Twilio needed) — OR use Free Mobile-Linked Email OTP on the Email OTP tab right now.',
-        missing_env: smsConfigured
-          ? []
-          : ['FREE_SMS_WEBHOOK_URL (or TEXTBELT_API_KEY or Supabase Phone Test Numbers)'],
-        setup_steps: [
-          'Zero-Setup Option (Works Today): Save your mobile number in Create Account or Settings, then request a Free OTP using your mobile number via Linked Email.',
-          'Free Real SMS Option 1 (Android Phone Gateway): Install free TextBee or Traccar SMS Gateway on your Android phone and set FREE_SMS_WEBHOOK_URL + FREE_SMS_WEBHOOK_TOKEN in Secrets.',
-          'Free Real SMS Option 2 (Textbelt): Set TEXTBELT_API_KEY=textbelt in Secrets for 1 free SMS/day with zero credit card or Twilio account.',
-          'Free Real SMS Option 3 (Supabase Free Test Numbers): In Supabase Dashboard -> Authentication -> Providers -> Phone, enable Phone and add Test Phone Numbers & OTPs (e.g. +15550109999=123456).',
-        ],
+          ? `Operational via ${selectedSmsLabel}.`
+          : 'Not configured. Set FREE_SMS_WEBHOOK_URL, TEXTBELT_API_KEY, or Supabase Phone Auth.',
+        missing_env: smsConfigured ? [] : ['FREE_SMS_WEBHOOK_URL'],
       },
       google_oauth: {
         id: 'google_oauth',
         label: 'Google OAuth',
-        provider: supabaseGoogleEnabled ? 'Supabase Google OAuth' : googleDirect ? 'Google OAuth 2.0' : 'Google OAuth (Unconfigured)',
-        status: supabaseGoogleEnabled || googleDirect ? 'operational' : 'requires_credentials',
-        operational: supabaseGoogleEnabled || googleDirect,
+        provider:
+          googleOAuthMode === 'direct_google'
+            ? 'Google OAuth 2.0 (Direct Server Mode)'
+            : googleOAuthMode === 'supabase_oauth'
+              ? 'Supabase Google OAuth (Managed Mode)'
+              : 'Not configured',
+        status: googleOperational ? 'operational' : 'requires_credentials',
+        operational: googleOperational,
         reason:
-          supabaseGoogleEnabled || googleDirect
-            ? 'Google OAuth popup flow verified with server-side callback handler.'
-            : 'Requires Google OAuth Client ID & Secret configured in Supabase Auth (or server environment).',
-        missing_env:
-          supabaseGoogleEnabled || googleDirect
-            ? []
-            : ['SUPABASE_ANON_KEY', 'GOOGLE_OAUTH_CLIENT_ID', 'GOOGLE_OAUTH_CLIENT_SECRET'],
+          googleOAuthMode === 'direct_google'
+            ? `Authoritative Direct Google OAuth active (callback: ${appCallback}).`
+            : googleOAuthMode === 'supabase_oauth'
+              ? `Authoritative Supabase-managed Google OAuth active (Google callback: ${supabaseCallback}, app callback: ${appCallback}).`
+              : 'Google Sign-In is disabled until you configure GOOGLE_OAUTH_CLIENT_ID & GOOGLE_OAUTH_CLIENT_SECRET (direct mode) OR enable Google in your Supabase Auth project.',
+        missing_env: googleOperational
+          ? []
+          : ['GOOGLE_OAUTH_CLIENT_ID', 'GOOGLE_OAUTH_CLIENT_SECRET'],
         setup_steps: [
-          'Open Google Cloud Console -> APIs & Services -> Credentials -> Create OAuth 2.0 Client ID (Web application).',
-          `Add Authorized Redirect URI in Google Cloud Console: ${supabaseCallback} (for Supabase Auth) and ${appCallback} (for direct app callback).`,
-          'In Supabase Dashboard -> Authentication -> Providers -> Google, paste Client ID and Client Secret.',
-          `Add ${appCallback} to Supabase Authentication -> URL Configuration -> Redirect URLs.`,
+          'Option A (Direct Google OAuth — recommended for standalone local/Node deployments): Create a Web OAuth 2.0 Client in Google Cloud Console, add Authorized JavaScript Origin ' +
+            effectiveAppUrl +
+            ', and add Authorized Redirect URI ' +
+            appCallback +
+            '. Set GOOGLE_OAUTH_CLIENT_ID and GOOGLE_OAUTH_CLIENT_SECRET in .env.',
+          'Option B (Supabase-Managed OAuth): Leave GOOGLE_OAUTH_* blank, configure your own SUPABASE_URL + SUPABASE_ANON_KEY, add ' +
+            supabaseCallback +
+            ' in Google Cloud Console, enable Google under Supabase Authentication -> Providers, and add ' +
+            appCallback +
+            ' to Supabase Redirect URLs.',
+          'Note: Google blocks OAuth inside embedded iframes (disallowed_useragent); open AgentVault directly in a normal browser tab when signing in with Google.',
         ],
       },
       github_oauth: {
         id: 'github_oauth',
         label: 'GitHub OAuth',
-        provider: supabaseGithubEnabled ? 'Supabase GitHub OAuth' : githubDirect ? 'GitHub OAuth' : 'GitHub OAuth (Unconfigured)',
+        provider: supabaseGithubEnabled ? 'Supabase GitHub OAuth' : githubDirect ? 'GitHub OAuth' : 'Not configured',
         status: supabaseGithubEnabled || githubDirect ? 'operational' : 'requires_credentials',
         operational: supabaseGithubEnabled || githubDirect,
         reason:
           supabaseGithubEnabled || githubDirect
-            ? 'GitHub OAuth popup flow verified with server-side callback handler.'
-            : 'Requires GitHub OAuth Client ID & Secret configured in Supabase Auth (or server environment).',
+            ? 'GitHub OAuth callback configured.'
+            : 'Requires GitHub OAuth Client ID & Secret.',
         missing_env:
           supabaseGithubEnabled || githubDirect
             ? []
-            : ['SUPABASE_ANON_KEY', 'GITHUB_OAUTH_CLIENT_ID', 'GITHUB_OAUTH_CLIENT_SECRET'],
-        setup_steps: [
-          'Open GitHub -> Settings -> Developer settings -> OAuth Apps -> New OAuth App.',
-          `Set Authorization callback URL to ${supabaseCallback} (or ${appCallback} for direct server OAuth).`,
-          'In Supabase Dashboard -> Authentication -> Providers -> GitHub, paste Client ID and Client Secret.',
-          `Add ${appCallback} to Supabase Authentication -> URL Configuration -> Redirect URLs.`,
-        ],
+            : ['GITHUB_OAUTH_CLIENT_ID', 'GITHUB_OAUTH_CLIENT_SECRET'],
       },
       password_reset: {
         id: 'password_reset',
         label: 'Forgot & Reset Password',
-        provider: emailDeliveryViaSupabase ? 'Supabase Recovery Email' : 'Supabase Auth / Recovery Codes',
-        status: emailDeliveryViaSupabase || freeCfg.directEmailConfigured ? 'operational' : 'requires_credentials',
-        operational: emailDeliveryViaSupabase || freeCfg.directEmailConfigured,
-        reason:
-          emailDeliveryViaSupabase || freeCfg.directEmailConfigured
-            ? 'Genuine recovery link dispatch enabled via Supabase Auth / SMTP.'
-            : 'Email reset dispatch requires SUPABASE_ANON_KEY (or SMTP_HOST). TOTP/Recovery-code account recovery remains available locally for enrolled accounts.',
-        missing_env: emailDeliveryViaSupabase || freeCfg.directEmailConfigured ? [] : missingSupabaseEnv,
+        provider: emailDeliveryViaSupabase
+          ? 'Supabase Recovery Email'
+          : freeCfg.directEmailConfigured
+            ? `${emailDeliveryEngine.toUpperCase()} Single-Use Reset Link`
+            : devMailboxActive
+              ? 'Local Dev Mail Sink Reset Link'
+              : 'Not configured',
+        status: passwordResetOperational ? 'operational' : 'requires_credentials',
+        operational: passwordResetOperational,
+        reason: emailDeliveryViaSupabase
+          ? 'Recovery email links enabled via Supabase Auth (supports fragment and PKCE code recovery).'
+          : freeCfg.directEmailConfigured
+            ? 'Single-use, 15-minute cryptographic password reset links delivered via configured email provider.'
+            : devMailboxActive
+              ? 'Single-use, 15-minute cryptographic password reset links delivered locally to the non-production Dev Mail Sink (/v1/dev/mailbox).'
+              : 'Requires SMTP, Resend, or Supabase Auth to deliver reset links. TOTP/Recovery-code recovery remains available.',
+        missing_env: passwordResetOperational ? [] : [...missingSupabaseEnv, 'SMTP_HOST'],
       },
       email_verification: {
         id: 'email_verification',
         label: 'Email Verification',
-        provider: emailDeliveryViaSupabase ? 'Supabase Verification Email' : 'Supabase Auth / SMTP',
-        status: emailDeliveryViaSupabase || freeCfg.directEmailConfigured ? 'operational' : 'requires_credentials',
-        operational: emailDeliveryViaSupabase || freeCfg.directEmailConfigured,
-        reason:
-          emailDeliveryViaSupabase || freeCfg.directEmailConfigured
-            ? 'Email confirmation links dispatched via Supabase Auth.'
-            : 'Requires SUPABASE_ANON_KEY (or SMTP_HOST) to send real verification emails.',
-        missing_env: emailDeliveryViaSupabase || freeCfg.directEmailConfigured ? [] : missingSupabaseEnv,
+        provider: emailDeliveryViaSupabase
+          ? 'Supabase Verification Email'
+          : freeCfg.directEmailConfigured
+            ? 'Direct Email Verification'
+            : devMailboxActive
+              ? 'Local Dev Mail Sink'
+              : 'Not configured',
+        status: passwordResetOperational ? 'operational' : 'requires_credentials',
+        operational: passwordResetOperational,
+        reason: passwordResetOperational
+          ? 'Email verification dispatch ready.'
+          : 'Requires SMTP, Resend, or Supabase Auth.',
+        missing_env: passwordResetOperational ? [] : [...missingSupabaseEnv, 'SMTP_HOST'],
       },
       totp_mfa: {
         id: 'totp_mfa',
         label: 'Authenticator App MFA (TOTP)',
-        provider: cfg.configured && reachable ? 'RFC 6238 TOTP + Supabase MFA' : 'RFC 6238 TOTP (Server Cryptographic Engine)',
+        provider: cfg.configured && reachable ? 'RFC 6238 TOTP + Supabase' : 'RFC 6238 TOTP (Server Cryptographic Engine)',
         status: 'operational',
         operational: true,
-        reason: 'Operational with real QR provisioning, HMAC-SHA1 6-digit TOTP codes, replay protection, one-time recovery codes, and AAL2 step-up enforcement.',
+        reason: 'Operational with QR provisioning, 6-digit TOTP codes, replay protection, and single-use recovery codes.',
       },
       judge_demo: {
         id: 'judge_demo',
@@ -359,7 +410,7 @@ export async function getAuthCapabilities(requestOrigin?: string): Promise<AuthC
         provider: 'AgentVault Demo Sandbox (Isolated)',
         status: 'operational',
         operational: true,
-        reason: '1-click evaluation access for usr_alex and usr_blair, strictly isolated from real registered accounts.',
+        reason: '1-click isolated evaluation workspace (usr_alex), strictly separated from registered user accounts.',
       },
     },
     checked_at: new Date().toISOString(),

@@ -7,6 +7,7 @@ import {
   generateId,
   hashOtpCode,
   hashPassword,
+  redactSecrets,
   signJwt,
   signOwnerToken,
   validatePasswordPolicy,
@@ -20,6 +21,8 @@ import {
   generateTotpSecret,
   verifyTotpToken,
 } from '../core/totp.ts';
+import { getCleanEnv, getEffectiveAppUrl, getGoogleOAuthCredentials } from '../core/env.ts';
+import { ensureOwnerWorkspaceProvisioned } from '../db/database.ts';
 import type { AuthAal, AuthenticatedOwner, UserRole } from '../core/types.ts';
 import { verifyOwnerBearer } from './identityService.ts';
 import {
@@ -27,6 +30,8 @@ import {
   createSupabaseAnonClient,
   getAuthCapabilities,
   getSupabaseConfig,
+  isDevMailboxEnabled,
+  resolveGoogleOAuthMode,
 } from './supabaseAuthService.ts';
 import {
   getFreeDeliveryConfig,
@@ -34,7 +39,18 @@ import {
   normalizeE164Phone,
   sendDirectEmailOtp,
   sendDirectFreeSmsOtp,
+  sendDirectPasswordResetEmail,
 } from './freeDeliveryService.ts';
+import {
+  hydrateOAuthHandshakeFromSupabase,
+  hydrateSessionFromSupabase,
+  hydrateUserFromSupabase,
+  isSupabaseStoreConfigured,
+  syncOAuthHandshakeToSupabase,
+  syncOtpChallengeToSupabase,
+  syncSessionToSupabase,
+  syncUserAndOrgToSupabase,
+} from '../db/supabaseStore.ts';
 
 export interface AuthSessionRecord {
   session_id: string;
@@ -170,8 +186,8 @@ export function createOwnerSession(
   const mfaVerified = Boolean(options.mfaVerified) || !mfaEnabled;
   const aal: AuthAal = Boolean(options.mfaVerified) && mfaEnabled ? 'aal2' : 'aal1';
 
-  const rawRefresh = rememberMe ? `avrt_${crypto.randomBytes(24).toString('base64url')}` : null;
-  const refreshHash = rawRefresh ? hashOtpCode(rawRefresh) : null;
+  const rawRefresh = `avrt_${crypto.randomBytes(24).toString('base64url')}`;
+  const refreshHash = hashOtpCode(rawRefresh);
   const orgId = String(userRow.organization_id ?? 'org_default');
   const role = normalizeRole(userRow.role);
 
@@ -204,6 +220,10 @@ export function createOwnerSession(
     mfa_verified: Boolean(options.mfaVerified),
   });
   const accessToken = signOwnerToken(owner, ttlSeconds);
+
+  if (Number(userRow.is_demo ?? 0) === 0) {
+    void syncSessionToSupabase(db, sessionId);
+  }
 
   return {
     owner,
@@ -262,6 +282,21 @@ export function verifyOwnerSessionToken(db: DatabaseSync, token: string): Authen
   });
 }
 
+export async function verifyOwnerSessionTokenAsync(
+  db: DatabaseSync,
+  token: string
+): Promise<AuthenticatedOwner | null> {
+  const direct = verifyOwnerSessionToken(db, token);
+  if (direct) return direct;
+
+  const bearer = verifyOwnerBearer(token);
+  if (!bearer?.session_id || !isSupabaseStoreConfigured()) return null;
+
+  const hydrated = await hydrateSessionFromSupabase(db, bearer.session_id);
+  if (!hydrated) return null;
+  return verifyOwnerSessionToken(db, token);
+}
+
 export function refreshOwnerSessionFromCookie(
   db: DatabaseSync,
   cookieValue: string
@@ -304,6 +339,20 @@ export function refreshOwnerSessionFromCookie(
     access_token: signOwnerToken(owner, Math.min(remainingSeconds, 60 * 60 * 12)),
     expires_in: Math.min(remainingSeconds, 60 * 60 * 12),
   };
+}
+
+export async function refreshOwnerSessionFromCookieAsync(
+  db: DatabaseSync,
+  cookieValue: string
+): Promise<{ owner: AuthenticatedOwner; access_token: string; expires_in: number } | null> {
+  const direct = refreshOwnerSessionFromCookie(db, cookieValue);
+  if (direct) return direct;
+  const dotIdx = cookieValue.indexOf('.');
+  if (dotIdx <= 0 || !isSupabaseStoreConfigured()) return null;
+  const sessionId = cookieValue.slice(0, dotIdx);
+  const hydrated = await hydrateSessionFromSupabase(db, sessionId);
+  if (!hydrated) return null;
+  return refreshOwnerSessionFromCookie(db, cookieValue);
 }
 
 export function listOwnerSessions(db: DatabaseSync, userId: string): AuthSessionRecord[] {
@@ -431,13 +480,49 @@ export async function loginWithEmailPassword(
         authProvider: 'password',
         passwordForSync: input.password,
       });
-    } else if (!matchedUser) {
-      return {
-        ok: false,
-        status: 401,
-        error: 'INVALID_CREDENTIALS',
-        message: 'Invalid email or password.',
-      };
+    } else if (sbRes.error) {
+      const msg = (sbRes.error.message || '').toLowerCase();
+      const explicitAuthRejection =
+        sbRes.error.status === 400 ||
+        msg.includes('invalid login credentials') ||
+        msg.includes('email not confirmed');
+      // When Supabase Auth is the authoritative store for this linked account and explicitly rejects credentials,
+      // do not fall back to a stale local password hash.
+      if (!matchedUser || (Boolean(matchedUser.supabase_user_id) && explicitAuthRejection)) {
+        if (matchedUser) {
+          const nextFails = Number(matchedUser.failed_login_attempts ?? 0) + 1;
+          const shouldLock = nextFails >= 5;
+          const lockUntil = shouldLock ? new Date(Date.now() + 15 * 60 * 1000).toISOString() : null;
+          db.prepare('UPDATE users SET failed_login_attempts = ?, locked_until = ? WHERE auth_user_id = ?').run(
+            nextFails,
+            lockUntil,
+            String(matchedUser.auth_user_id)
+          );
+          recordAuthSecurityEvent(db, {
+            user_id: String(matchedUser.auth_user_id),
+            email_or_target: normalizedEmail,
+            event_type: 'LOGIN_PASSWORD',
+            outcome: shouldLock ? 'LOCKED' : 'DENIED',
+            ip_address: input.ipAddress,
+            detail: 'Supabase Auth rejected password credentials.',
+          });
+          if (shouldLock) {
+            return {
+              ok: false,
+              status: 423,
+              error: 'ACCOUNT_LOCKED',
+              message: 'Account temporarily locked after 5 failed attempts. Try again in 15 minutes or use Account Recovery.',
+              locked_until: lockUntil!,
+            };
+          }
+        }
+        return {
+          ok: false,
+          status: 401,
+          error: 'INVALID_CREDENTIALS',
+          message: 'Invalid email or password.',
+        };
+      }
     }
   }
 
@@ -659,6 +744,7 @@ export async function registerAccount(
     };
   }
 
+  ensureOwnerWorkspaceProvisioned(db, userId);
   const userRow = db.prepare('SELECT * FROM users WHERE auth_user_id = ?').get(userId) as Record<string, unknown>;
   const created = createOwnerSession(db, userRow, {
     authMethod: 'password',
@@ -709,22 +795,45 @@ export function syncExternalUserIntoLocalDb(
     if (Number(existing.is_demo ?? 0) === 1) {
       throw new Error('DEMO_IDENTITY_ISOLATED');
     }
-    db.prepare(
-      `UPDATE users SET
-         supabase_user_id = COALESCE(supabase_user_id, ?),
-         email_verified = CASE WHEN ? = 1 THEN 1 ELSE email_verified END,
-         phone = COALESCE(?, phone),
-         phone_verified = CASE WHEN ? = 1 THEN 1 ELSE phone_verified END,
-         auth_provider = ?
-       WHERE auth_user_id = ?`
-    ).run(
-      input.supabaseUserId,
-      input.emailVerified ? 1 : 0,
-      input.phone ?? null,
-      input.phoneVerified ? 1 : 0,
-      input.authProvider,
-      String(existing.auth_user_id)
-    );
+    if (input.passwordForSync) {
+      db.prepare(
+        `UPDATE users SET
+           supabase_user_id = COALESCE(supabase_user_id, ?),
+           email_verified = CASE WHEN ? = 1 THEN 1 ELSE email_verified END,
+           phone = COALESCE(?, phone),
+           phone_verified = CASE WHEN ? = 1 THEN 1 ELSE phone_verified END,
+           auth_provider = ?,
+           password_hash = ?,
+           password_updated_at = ?
+         WHERE auth_user_id = ?`
+      ).run(
+        input.supabaseUserId,
+        input.emailVerified ? 1 : 0,
+        input.phone ?? null,
+        input.phoneVerified ? 1 : 0,
+        input.authProvider,
+        hashPassword(input.passwordForSync),
+        now,
+        String(existing.auth_user_id)
+      );
+    } else {
+      db.prepare(
+        `UPDATE users SET
+           supabase_user_id = COALESCE(supabase_user_id, ?),
+           email_verified = CASE WHEN ? = 1 THEN 1 ELSE email_verified END,
+           phone = COALESCE(?, phone),
+           phone_verified = CASE WHEN ? = 1 THEN 1 ELSE phone_verified END,
+           auth_provider = ?
+         WHERE auth_user_id = ?`
+      ).run(
+        input.supabaseUserId,
+        input.emailVerified ? 1 : 0,
+        input.phone ?? null,
+        input.phoneVerified ? 1 : 0,
+        input.authProvider,
+        String(existing.auth_user_id)
+      );
+    }
     return db
       .prepare('SELECT * FROM users WHERE auth_user_id = ?')
       .get(String(existing.auth_user_id)) as Record<string, unknown>;
@@ -768,6 +877,7 @@ export function syncExternalUserIntoLocalDb(
     throw err;
   }
 
+  ensureOwnerWorkspaceProvisioned(db, userId);
   return db.prepare('SELECT * FROM users WHERE auth_user_id = ?').get(userId) as Record<string, unknown>;
 }
 
@@ -1011,10 +1121,10 @@ export function disableTotpMfa(
   return { ok: true };
 }
 
-export function recoverAccountWithRecoveryCode(
+export async function recoverAccountWithRecoveryCode(
   db: DatabaseSync,
   input: { email: string; recoveryCode: string; newPassword: string; ipAddress?: string | null }
-): { ok: true; message: string } | { ok: false; status: number; error: string; message: string } {
+): Promise<{ ok: true; message: string } | { ok: false; status: number; error: string; message: string }> {
   const email = input.email.trim().toLowerCase();
   const policy = validatePasswordPolicy(input.newPassword);
   if (!policy.valid) {
@@ -1057,6 +1167,24 @@ export function recoverAccountWithRecoveryCode(
     };
   }
 
+  // Keep Supabase Auth synchronized when configured alongside a linked account
+  if (row.supabase_user_id) {
+    const admin = createSupabaseAdminClient();
+    if (admin) {
+      const upd = await admin.auth.admin.updateUserById(String(row.supabase_user_id), {
+        password: input.newPassword,
+      });
+      if (upd.error) {
+        return {
+          ok: false,
+          status: 502,
+          error: 'SUPABASE_SYNC_FAILED',
+          message: 'Unable to update upstream password store. Try email password reset instead.',
+        };
+      }
+    }
+  }
+
   hashes.splice(idx, 1);
   const now = new Date().toISOString();
   db.prepare(
@@ -1085,6 +1213,73 @@ export function recoverAccountWithRecoveryCode(
     ok: true,
     message: 'Password updated and all prior sessions revoked. Sign in with your new password.',
   };
+}
+
+export function verifyOwnerStepUpReauth(
+  db: DatabaseSync,
+  owner: AuthenticatedOwner,
+  input: { password?: string; totp_code?: string }
+): { ok: true; reauth_at: string } | { ok: false; status: number; error: string; message: string } {
+  if (owner.is_demo) {
+    const now = new Date().toISOString();
+    if (owner.session_id) {
+      db.prepare('UPDATE auth_sessions SET reauth_at = ? WHERE session_id = ?').run(now, owner.session_id);
+    }
+    return { ok: true, reauth_at: now };
+  }
+  const userRow = db
+    .prepare('SELECT password_hash, mfa_enabled, mfa_secret_enc FROM users WHERE auth_user_id = ?')
+    .get(owner.auth_user_id) as { password_hash: string; mfa_enabled: number; mfa_secret_enc: string | null } | undefined;
+  if (!userRow) {
+    return { ok: false, status: 404, error: 'NOT_FOUND', message: 'User account not found.' };
+  }
+
+  let verified = false;
+  if (input.totp_code && Number(userRow.mfa_enabled) === 1 && userRow.mfa_secret_enc) {
+    const secret = decryptSecret(userRow.mfa_secret_enc);
+    const res = verifyTotpToken(secret, input.totp_code);
+    verified = res.valid;
+  } else if (input.password) {
+    verified = verifyPassword(input.password, userRow.password_hash);
+  }
+
+  if (!verified) {
+    recordAuthSecurityEvent(db, {
+      user_id: owner.auth_user_id,
+      email_or_target: owner.email,
+      event_type: 'VAULT_REAUTH',
+      outcome: 'DENIED',
+      detail: 'Step-up reauthentication failed before secret reveal.',
+    });
+    return {
+      ok: false,
+      status: 401,
+      error: 'REAUTH_FAILED',
+      message: 'Verify your current password or 6-digit authenticator code to continue.',
+    };
+  }
+
+  const now = new Date().toISOString();
+  if (owner.session_id) {
+    db.prepare('UPDATE auth_sessions SET reauth_at = ? WHERE session_id = ?').run(now, owner.session_id);
+  }
+  recordAuthSecurityEvent(db, {
+    user_id: owner.auth_user_id,
+    email_or_target: owner.email,
+    event_type: 'VAULT_REAUTH',
+    outcome: 'SUCCESS',
+    detail: 'Completed step-up reauthentication for vault access.',
+  });
+  return { ok: true, reauth_at: now };
+}
+
+export function hasRecentOwnerReauth(db: DatabaseSync, sessionId: string, maxAgeSeconds = 300): boolean {
+  const row = db
+    .prepare('SELECT reauth_at FROM auth_sessions WHERE session_id = ? AND revoked_at IS NULL')
+    .get(sessionId) as { reauth_at: string | null } | undefined;
+  if (!row?.reauth_at) return false;
+  const ageMs = Date.now() - Date.parse(row.reauth_at);
+  return Number.isFinite(ageMs) && ageMs >= 0 && ageMs <= maxAgeSeconds * 1000;
 }
 
 // ── Organization RBAC Management (Owner / Admin / Member) ─────────────────────
@@ -1705,7 +1900,20 @@ export async function dispatchEmailOtp(
       mobileContext,
     });
     if (!sent.ok) {
-      return { ok: false, status: 502, error: 'EMAIL_DELIVERY_FAILED', message: 'Unable to send verification code right now. Please try again shortly.' };
+      const safeDetail = String(redactSecrets(sent.message)).slice(0, 180);
+      recordAuthSecurityEvent(db, {
+        email_or_target: mobileContext ?? targetEmail,
+        event_type: 'EMAIL_OTP_FAILED',
+        outcome: 'BLOCKED',
+        ip_address: ipAddress,
+        detail: safeDetail,
+      });
+      return {
+        ok: false,
+        status: 502,
+        error: 'EMAIL_DELIVERY_FAILED',
+        message: `Unable to send verification code: ${safeDetail}`,
+      };
     }
     storeLocalOtpChallenge(db, {
       channel: 'email_otp',
@@ -1734,11 +1942,50 @@ export async function dispatchEmailOtp(
 
   const supabase = createSupabaseAnonClient();
   if (!supabase) {
+    if (!isDevMailboxEnabled()) {
+      return {
+        ok: false,
+        status: 503,
+        error: 'PROVIDER_NOT_CONFIGURED',
+        message: 'Verification code delivery is temporarily unavailable. Please sign in with password.',
+      };
+    }
+    const otpCode = String(crypto.randomInt(100000, 1000000));
+    storeLocalOtpChallenge(db, {
+      channel: 'email_otp',
+      target: targetEmail,
+      otpCode,
+      ttlSeconds: 600,
+    });
+    const now = new Date();
+    db.prepare(
+      `INSERT INTO dev_mailbox (id, channel, target, subject, body_text, action_url, code, expires_at, created_at)
+       VALUES (?, 'email_otp', ?, ?, ?, NULL, ?, ?, ?)`
+    ).run(
+      generateId('mail'),
+      targetEmail,
+      'Your AgentVault Verification Code',
+      `Your single-use 6-digit verification code is ${otpCode} (valid for 10 minutes).`,
+      otpCode,
+      new Date(now.getTime() + 600_000).toISOString(),
+      now.toISOString()
+    );
+    recordAuthSecurityEvent(db, {
+      email_or_target: mobileContext ?? targetEmail,
+      event_type: mobileContext ? 'MOBILE_LINKED_EMAIL_OTP_SENT' : 'EMAIL_OTP_SENT',
+      outcome: 'SUCCESS',
+      ip_address: ipAddress,
+      detail: 'Recorded 6-digit AgentVault verification code in local Dev Mail Sink.',
+    });
     return {
-      ok: false,
-      status: 503,
-      error: 'PROVIDER_NOT_CONFIGURED',
-      message: 'Verification code delivery is temporarily unavailable. Please sign in with password or Google.',
+      ok: true,
+      delivery_channel: mobileContext ? 'mobile_linked_email' : 'email',
+      delivery_engine: 'dev_mailbox',
+      message: mobileContext
+        ? 'If an AgentVault account is linked to this mobile number, a verification code has been sent.'
+        : 'AgentVault has sent a verification code to your local dev mailbox.',
+      expires_in_seconds: 600,
+      cooldown_seconds: 60,
     };
   }
 
@@ -1852,13 +2099,16 @@ export async function verifyEmailOtp(
   }
 
   const freeCfg = getFreeDeliveryConfig();
-  if (freeCfg.directEmailConfigured) {
-    return {
-      ok: false as const,
-      status: 401,
-      error: 'INVALID_OR_EXPIRED_OTP',
-      message: 'Invalid, expired, or already used verification code. Request a new code.',
-    };
+  if (freeCfg.directEmailConfigured || isDevMailboxEnabled()) {
+    const supabaseFallback = createSupabaseAnonClient();
+    if (!supabaseFallback || freeCfg.directEmailConfigured) {
+      return {
+        ok: false as const,
+        status: 401,
+        error: 'INVALID_OR_EXPIRED_OTP',
+        message: 'Invalid, expired, or already used verification code. Request a new code.',
+      };
+    }
   }
 
   const supabase = createSupabaseAnonClient();
@@ -1903,6 +2153,110 @@ export async function verifyEmailOtp(
   });
 
   return { ok: true as const, ...sessionRes, mfa_required: Number(userRow.mfa_enabled ?? 0) === 1 };
+}
+
+export async function completeOAuthHandshakeRecord(
+  db: DatabaseSync,
+  input: {
+    nonce: string;
+    status: 'COMPLETED' | 'ERROR';
+    result?: {
+      owner: AuthenticatedOwner;
+      access_token: string;
+      refresh_cookie_token: string | null;
+      mfa_required: boolean;
+      expires_in: number;
+    };
+    error_message?: string;
+  }
+): Promise<boolean> {
+  if (!input.nonce) return false;
+  let existing = db
+    .prepare('SELECT * FROM oauth_handshakes WHERE nonce = ?')
+    .get(input.nonce) as Record<string, unknown> | undefined;
+  if (!existing && isSupabaseStoreConfigured()) {
+    await hydrateOAuthHandshakeFromSupabase(db, input.nonce);
+    existing = db
+      .prepare('SELECT * FROM oauth_handshakes WHERE nonce = ?')
+      .get(input.nonce) as Record<string, unknown> | undefined;
+  }
+  if (!existing) return false;
+  if (Date.parse(String(existing.expires_at)) <= Date.now()) return false;
+
+  const resultJson = input.result ? JSON.stringify(input.result) : null;
+  const errMsg = input.error_message ?? null;
+  db.prepare(
+    `UPDATE oauth_handshakes SET status = ?, result_json = ?, error_message = ? WHERE nonce = ? AND status = 'PENDING'`
+  ).run(input.status, resultJson, errMsg, input.nonce);
+
+  if (isSupabaseStoreConfigured()) {
+    await syncOAuthHandshakeToSupabase({
+      nonce: input.nonce,
+      poll_secret_hash: String(existing.poll_secret_hash),
+      provider: String(existing.provider),
+      status: input.status,
+      result_json: input.result ?? null,
+      error_message: errMsg,
+      expires_at: String(existing.expires_at),
+      created_at: String(existing.created_at),
+    });
+  }
+  return true;
+}
+
+export async function getOAuthHandshakeStatus(
+  db: DatabaseSync,
+  nonce: string,
+  pollSecret: string
+): Promise<
+  | { ok: false; status: number; error: string; message: string }
+  | {
+      ok: true;
+      state: 'PENDING' | 'COMPLETED' | 'ERROR';
+      error_message?: string | null;
+      owner?: AuthenticatedOwner;
+      access_token?: string;
+      refresh_cookie_token?: string | null;
+      mfa_required?: boolean;
+      expires_in?: number;
+    }
+> {
+  let row = db
+    .prepare('SELECT * FROM oauth_handshakes WHERE nonce = ?')
+    .get(nonce) as Record<string, unknown> | undefined;
+
+  if ((!row || row.status === 'PENDING') && isSupabaseStoreConfigured()) {
+    await hydrateOAuthHandshakeFromSupabase(db, nonce);
+    row = db
+      .prepare('SELECT * FROM oauth_handshakes WHERE nonce = ?')
+      .get(nonce) as Record<string, unknown> | undefined;
+  }
+
+  if (!row) {
+    return { ok: false, status: 404, error: 'HANDSHAKE_NOT_FOUND', message: 'OAuth sign-in session expired or not found.' };
+  }
+  if (!verifyOtpCode(pollSecret, String(row.poll_secret_hash))) {
+    return { ok: false, status: 403, error: 'INVALID_HANDSHAKE_SECRET', message: 'Invalid handshake verification token.' };
+  }
+  if (Date.parse(String(row.expires_at)) <= Date.now()) {
+    return { ok: false, status: 410, error: 'HANDSHAKE_EXPIRED', message: 'OAuth sign-in session expired.' };
+  }
+
+  const st = String(row.status) as 'PENDING' | 'COMPLETED' | 'ERROR';
+  if (st === 'COMPLETED' && row.result_json) {
+    const parsed = JSON.parse(String(row.result_json)) as {
+      owner: AuthenticatedOwner;
+      access_token: string;
+      refresh_cookie_token?: string | null;
+      mfa_required: boolean;
+      expires_in: number;
+    };
+    return { ok: true, state: 'COMPLETED', ...parsed };
+  }
+  if (st === 'ERROR') {
+    return { ok: true, state: 'ERROR', error_message: row.error_message ? String(row.error_message) : 'Sign-in failed.' };
+  }
+  return { ok: true, state: 'PENDING' };
 }
 
 export async function dispatchPhoneOtp(
@@ -1951,11 +2305,19 @@ export async function dispatchPhoneOtp(
       ttlMinutes: 5,
     });
     if (!sent.ok) {
+      const safeDetail = String(redactSecrets(sent.message)).slice(0, 180);
+      recordAuthSecurityEvent(db, {
+        email_or_target: normalized,
+        event_type: 'FREE_SMS_OTP_FAILED',
+        outcome: 'BLOCKED',
+        ip_address: ipAddress,
+        detail: safeDetail,
+      });
       return {
         ok: false as const,
         status: 502,
         error: 'FREE_SMS_DELIVERY_FAILED',
-        message: 'Unable to deliver mobile verification code right now.',
+        message: `Unable to deliver mobile verification code: ${safeDetail}`,
       };
     }
 
@@ -2121,15 +2483,100 @@ export async function verifyPhoneOtp(
   return { ok: true as const, ...sessionRes, mfa_required: Number(userRow.mfa_enabled ?? 0) === 1 };
 }
 
+export function listDevMailboxMessages(
+  db: DatabaseSync,
+  filters?: { channel?: string; target?: string; limit?: number }
+): Array<{
+  id: string;
+  channel: string;
+  target: string;
+  subject: string;
+  body_text: string;
+  action_url: string | null;
+  code: string | null;
+  expires_at: string;
+  created_at: string;
+}> {
+  if (!isDevMailboxEnabled()) {
+    return [];
+  }
+  const where: string[] = [];
+  const params: Array<string | number> = [];
+  if (filters?.channel) {
+    where.push('channel = ?');
+    params.push(filters.channel);
+  }
+  if (filters?.target) {
+    where.push('LOWER(target) = LOWER(?)');
+    params.push(filters.target.trim());
+  }
+  const limit = Math.min(Math.max(filters?.limit ?? 20, 1), 100);
+  const sql = `
+    SELECT id, channel, target, subject, body_text, action_url, code, expires_at, created_at
+    FROM dev_mailbox
+    ${where.length > 0 ? `WHERE ${where.join(' AND ')}` : ''}
+    ORDER BY created_at DESC
+    LIMIT ?
+  `;
+  params.push(limit);
+  return db.prepare(sql).all(...params) as Array<{
+    id: string;
+    channel: string;
+    target: string;
+    subject: string;
+    body_text: string;
+    action_url: string | null;
+    code: string | null;
+    expires_at: string;
+    created_at: string;
+  }>;
+}
+
+function decodeJwtPayloadUnsafe(token: string): Record<string, unknown> | null {
+  const parts = token.split('.');
+  if (parts.length !== 3) return null;
+  try {
+    return JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8')) as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+}
+
+function isSupabaseRecoveryJwt(token: string): boolean {
+  const payload = decodeJwtPayloadUnsafe(token);
+  if (!payload) return false;
+  const amr = payload.amr;
+  if (Array.isArray(amr)) {
+    return amr.some((entry) => {
+      if (typeof entry === 'string') return entry === 'recovery';
+      if (entry && typeof entry === 'object') {
+        return (entry as { method?: unknown }).method === 'recovery';
+      }
+      return false;
+    });
+  }
+  return false;
+}
+
 export async function dispatchPasswordResetEmail(
   db: DatabaseSync,
   email: string,
-  ipAddress?: string | null
+  ipAddress?: string | null,
+  requestOrigin?: string
 ) {
   const normalized = email.trim().toLowerCase();
-  const caps = await getAuthCapabilities();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalized)) {
+    return {
+      ok: false as const,
+      status: 400,
+      error: 'INVALID_EMAIL',
+      message: 'Enter a valid email address.',
+    };
+  }
+
+  const caps = await getAuthCapabilities(requestOrigin);
   const neutralMsg =
-    'If an account is associated with that email address, a password reset link has been dispatched.';
+    'If an account is associated with that email address, password reset instructions have been sent.';
 
   if (!caps.methods.password_reset.operational) {
     return {
@@ -2151,20 +2598,202 @@ export async function dispatchPasswordResetEmail(
     };
   }
 
-  const supabase = createSupabaseAnonClient();
-  if (supabase) {
-    await supabase.auth.resetPasswordForEmail(normalized, {
-      redirectTo: `${caps.app_url}/auth/callback?flow=recovery`,
-    });
+  const appUrl = getEffectiveAppUrl(requestOrigin);
+  const recoveryCallbackUrl = `${appUrl}/auth/callback?flow=recovery`;
+  let userRow = db
+    .prepare('SELECT auth_user_id, email, supabase_user_id, is_demo FROM users WHERE LOWER(email) = LOWER(?) AND is_demo = 0')
+    .get(normalized) as { auth_user_id: string; email: string; supabase_user_id: string | null; is_demo: number } | undefined;
+
+  if (!userRow && isSupabaseStoreConfigured()) {
+    await hydrateUserFromSupabase(db, { email: normalized });
+    userRow = db
+      .prepare('SELECT auth_user_id, email, supabase_user_id, is_demo FROM users WHERE LOWER(email) = LOWER(?) AND is_demo = 0')
+      .get(normalized) as { auth_user_id: string; email: string; supabase_user_id: string | null; is_demo: number } | undefined;
   }
 
-  const now = new Date();
-  db.prepare(
-    `INSERT INTO auth_otp_challenges (id, user_id, channel, target, code_hash, attempts, max_attempts, expires_at, created_at)
-     VALUES (?, NULL, 'password_reset', ?, 'supabase_managed', 0, 5, ?, ?)`
-  ).run(generateId('otp'), normalized, new Date(now.getTime() + 600_000).toISOString(), now.toISOString());
+  const supabase = createSupabaseAnonClient();
+  const freeCfg = getFreeDeliveryConfig();
+
+  if (userRow && freeCfg.directEmailConfigured) {
+    const now = new Date();
+    const ttlMs = 900_000; // 15 minutes
+    const expiresAt = new Date(now.getTime() + ttlMs).toISOString();
+    const rawToken = crypto.randomBytes(32).toString('base64url');
+    const challengeId = generateId('pwr');
+    const hashed = hashOtpCode(rawToken);
+    db.prepare(
+      `INSERT INTO auth_otp_challenges (id, user_id, channel, target, code_hash, attempts, max_attempts, expires_at, created_at)
+       VALUES (?, ?, 'password_reset', ?, ?, 0, 1, ?, ?)`
+    ).run(challengeId, userRow.auth_user_id, normalized, hashed, expiresAt, now.toISOString());
+
+    if (isSupabaseStoreConfigured()) {
+      await syncUserAndOrgToSupabase(db, userRow.auth_user_id);
+      await syncOtpChallengeToSupabase({
+        id: challengeId,
+        user_id: userRow.auth_user_id,
+        channel: 'password_reset',
+        target: normalized,
+        code_hash: hashed,
+        attempts: 0,
+        max_attempts: 1,
+        expires_at: expiresAt,
+        consumed_at: null,
+        created_at: now.toISOString(),
+      });
+    }
+
+    const resetUrl = `${recoveryCallbackUrl}#recovery_token=${encodeURIComponent(rawToken)}`;
+    const sent = await sendDirectPasswordResetEmail({
+      to: normalized,
+      resetUrl,
+      ttlMinutes: 15,
+    });
+    if (!sent.ok) {
+      const safeDetail = String(redactSecrets(sent.message)).slice(0, 180);
+      const consumedIso = now.toISOString();
+      db.prepare('UPDATE auth_otp_challenges SET consumed_at = ? WHERE id = ?').run(consumedIso, challengeId);
+      if (isSupabaseStoreConfigured()) {
+        await syncOtpChallengeToSupabase({
+          id: challengeId,
+          user_id: userRow.auth_user_id,
+          channel: 'password_reset',
+          target: normalized,
+          code_hash: hashed,
+          attempts: 0,
+          max_attempts: 1,
+          expires_at: expiresAt,
+          consumed_at: consumedIso,
+          created_at: now.toISOString(),
+        });
+      }
+      recordAuthSecurityEvent(db, {
+        user_id: userRow.auth_user_id,
+        email_or_target: normalized,
+        event_type: 'PASSWORD_RESET_FAILED',
+        outcome: 'BLOCKED',
+        ip_address: ipAddress,
+        detail: safeDetail,
+      });
+      return {
+        ok: false as const,
+        status: 502,
+        error: 'EMAIL_DELIVERY_FAILED',
+        message: `Unable to send password reset instructions: ${safeDetail}`,
+      };
+    }
+  } else if (supabase) {
+    const { error: resetErr } = await supabase.auth.resetPasswordForEmail(normalized, {
+      redirectTo: recoveryCallbackUrl,
+    });
+    if (resetErr) {
+      const safeDetail = String(redactSecrets(resetErr.message || 'Supabase password reset dispatch failed.')).slice(0, 180);
+      recordAuthSecurityEvent(db, {
+        user_id: userRow?.auth_user_id ?? null,
+        email_or_target: normalized,
+        event_type: 'PASSWORD_RESET_FAILED',
+        outcome: 'BLOCKED',
+        ip_address: ipAddress,
+        detail: safeDetail,
+      });
+      return {
+        ok: false as const,
+        status: resetErr.status === 429 ? 429 : 502,
+        error: 'EMAIL_DELIVERY_FAILED',
+        message: `Unable to send password reset instructions: ${safeDetail}`,
+      };
+    }
+    const now = new Date();
+    const challengeId = generateId('otp');
+    const expiresAt = new Date(now.getTime() + 900_000).toISOString();
+    db.prepare(
+      `INSERT INTO auth_otp_challenges (id, user_id, channel, target, code_hash, attempts, max_attempts, expires_at, created_at)
+       VALUES (?, ?, 'password_reset', ?, 'supabase_managed', 0, 5, ?, ?)`
+    ).run(challengeId, userRow?.auth_user_id ?? null, normalized, expiresAt, now.toISOString());
+    if (isSupabaseStoreConfigured()) {
+      await syncOtpChallengeToSupabase({
+        id: challengeId,
+        user_id: userRow?.auth_user_id ?? null,
+        channel: 'password_reset',
+        target: normalized,
+        code_hash: 'supabase_managed',
+        attempts: 0,
+        max_attempts: 5,
+        expires_at: expiresAt,
+        consumed_at: null,
+        created_at: now.toISOString(),
+      });
+    }
+  } else {
+    // Local mode (SMTP/Resend OR non-production Dev Mail Sink)
+    const now = new Date();
+    const ttlMs = 900_000; // 15 minutes
+    const expiresAt = new Date(now.getTime() + ttlMs).toISOString();
+
+    if (userRow) {
+      const rawToken = crypto.randomBytes(32).toString('base64url');
+      const challengeId = generateId('pwr');
+      const hashed = hashOtpCode(rawToken);
+      db.prepare(
+        `INSERT INTO auth_otp_challenges (id, user_id, channel, target, code_hash, attempts, max_attempts, expires_at, created_at)
+         VALUES (?, ?, 'password_reset', ?, ?, 0, 1, ?, ?)`
+      ).run(challengeId, userRow.auth_user_id, normalized, hashed, expiresAt, now.toISOString());
+
+      if (isSupabaseStoreConfigured()) {
+        await syncUserAndOrgToSupabase(db, userRow.auth_user_id);
+        await syncOtpChallengeToSupabase({
+          id: challengeId,
+          user_id: userRow.auth_user_id,
+          channel: 'password_reset',
+          target: normalized,
+          code_hash: hashed,
+          attempts: 0,
+          max_attempts: 1,
+          expires_at: expiresAt,
+          consumed_at: null,
+          created_at: now.toISOString(),
+        });
+      }
+
+      const resetUrl = `${recoveryCallbackUrl}#recovery_token=${encodeURIComponent(rawToken)}`;
+      if (freeCfg.directEmailConfigured) {
+        const sent = await sendDirectPasswordResetEmail({
+          to: normalized,
+          resetUrl,
+          ttlMinutes: 15,
+        });
+        if (!sent.ok) {
+          const safeDetail = String(redactSecrets(sent.message)).slice(0, 180);
+          return {
+            ok: false as const,
+            status: 502,
+            error: 'EMAIL_DELIVERY_FAILED',
+            message: `Unable to send password reset instructions: ${safeDetail}`,
+          };
+        }
+      } else if (isDevMailboxEnabled()) {
+        db.prepare(
+          `INSERT INTO dev_mailbox (id, channel, target, subject, body_text, action_url, code, expires_at, created_at)
+           VALUES (?, 'password_reset', ?, ?, ?, ?, NULL, ?, ?)`
+        ).run(
+          generateId('mail'),
+          normalized,
+          'Reset your AgentVault password',
+          `Open the single-use reset link within 15 minutes: ${resetUrl}`,
+          resetUrl,
+          expiresAt,
+          now.toISOString()
+        );
+      }
+    } else {
+      db.prepare(
+        `INSERT INTO auth_otp_challenges (id, user_id, channel, target, code_hash, attempts, max_attempts, expires_at, created_at)
+         VALUES (?, NULL, 'password_reset', ?, 'unusable_anchor', 1, 1, ?, ?)`
+      ).run(generateId('pwr'), normalized, new Date(now.getTime() + 60_000).toISOString(), now.toISOString());
+    }
+  }
 
   recordAuthSecurityEvent(db, {
+    user_id: userRow?.auth_user_id ?? null,
     email_or_target: normalized,
     event_type: 'PASSWORD_RESET_REQUEST',
     outcome: 'SUCCESS',
@@ -2175,12 +2804,17 @@ export async function dispatchPasswordResetEmail(
   return { ok: true as const, message: neutralMsg, cooldown_seconds: 60 };
 }
 
-export async function completePasswordResetWithSupabaseToken(
+export async function completePasswordReset(
   db: DatabaseSync,
-  supabaseAccessToken: string,
-  newPassword: string
+  input: {
+    recoveryToken?: string;
+    recoveryCode?: string;
+    recoveryRefreshToken?: string;
+    newPassword: string;
+    ipAddress?: string | null;
+  }
 ) {
-  const policy = validatePasswordPolicy(newPassword);
+  const policy = validatePasswordPolicy(input.newPassword);
   if (!policy.valid) {
     return {
       ok: false as const,
@@ -2190,40 +2824,348 @@ export async function completePasswordResetWithSupabaseToken(
     };
   }
 
-  const supabase = createSupabaseAnonClient();
-  const admin = createSupabaseAdminClient();
-  if (!supabase) {
-    return {
-      ok: false as const,
-      status: 503,
-      error: 'PROVIDER_NOT_CONFIGURED',
-      message: 'Supabase Auth is not configured for recovery token verification.',
-    };
-  }
+  const recoveryCode = input.recoveryCode?.trim() || '';
+  const recoveryToken = input.recoveryToken?.trim() || '';
+  const recoveryRefreshToken = input.recoveryRefreshToken?.trim() || '';
+  const ip = input.ipAddress ?? null;
 
-  const userRes = await supabase.auth.getUser(supabaseAccessToken);
-  if (userRes.error || !userRes.data.user) {
+  if (!recoveryCode && !recoveryToken) {
     return {
       ok: false as const,
       status: 401,
       error: 'INVALID_RECOVERY_TOKEN',
-      message: 'Recovery token is invalid or has expired.',
+      message: 'Password reset link is invalid or has expired.',
+    };
+  }
+
+  const supabase = createSupabaseAnonClient();
+  const admin = createSupabaseAdminClient();
+
+  // 1. Handle Supabase PKCE recovery callback (?code=...&flow=recovery)
+  if (recoveryCode) {
+    if (!supabase) {
+      return {
+        ok: false as const,
+        status: 503,
+        error: 'PROVIDER_NOT_CONFIGURED',
+        message: 'Recovery verification service is unavailable.',
+      };
+    }
+    const ex = await supabase.auth.exchangeCodeForSession(recoveryCode);
+    if (ex.error || !ex.data?.session?.access_token) {
+      recordAuthSecurityEvent(db, {
+        email_or_target: 'recovery_pkce',
+        event_type: 'PASSWORD_RESET_COMPLETED',
+        outcome: 'DENIED',
+        ip_address: ip,
+        detail: 'Rejected invalid or expired PKCE password reset code.',
+      });
+      return {
+        ok: false as const,
+        status: 401,
+        error: 'INVALID_RECOVERY_TOKEN',
+        message: 'Password reset link is invalid, expired, or has already been used.',
+      };
+    }
+    const sbUser = ex.data.user ?? ex.data.session.user;
+    if (!sbUser) {
+      return {
+        ok: false as const,
+        status: 401,
+        error: 'INVALID_RECOVERY_TOKEN',
+        message: 'Password reset link is invalid or has expired.',
+      };
+    }
+
+    if (admin) {
+      const upd = await admin.auth.admin.updateUserById(sbUser.id, { password: input.newPassword });
+      if (upd.error) {
+        return { ok: false as const, status: 400, error: 'PASSWORD_UPDATE_FAILED', message: 'Unable to update password.' };
+      }
+    } else {
+      await supabase.auth.setSession({
+        access_token: ex.data.session.access_token,
+        refresh_token: ex.data.session.refresh_token,
+      });
+      const upd = await supabase.auth.updateUser({ password: input.newPassword });
+      if (upd.error) {
+        return { ok: false as const, status: 400, error: 'PASSWORD_UPDATE_FAILED', message: 'Unable to update password.' };
+      }
+    }
+
+    const email = (sbUser.email ?? '').toLowerCase();
+    const localUser = db
+      .prepare('SELECT auth_user_id FROM users WHERE supabase_user_id = ? OR LOWER(email) = LOWER(?)')
+      .get(sbUser.id, email) as { auth_user_id: string } | undefined;
+
+    if (localUser) {
+      const now = new Date().toISOString();
+      db.prepare(
+        'UPDATE users SET password_hash = ?, failed_login_attempts = 0, locked_until = NULL, password_updated_at = ? WHERE auth_user_id = ?'
+      ).run(hashPassword(input.newPassword), now, localUser.auth_user_id);
+      revokeAllOwnerSessions(db, localUser.auth_user_id);
+    }
+
+    recordAuthSecurityEvent(db, {
+      user_id: localUser?.auth_user_id ?? null,
+      email_or_target: email || 'recovery_pkce',
+      event_type: 'PASSWORD_RESET_COMPLETED',
+      outcome: 'SUCCESS',
+      ip_address: ip,
+      detail: 'Password reset completed via PKCE recovery and all active sessions revoked.',
+    });
+    return { ok: true as const, message: 'Password updated and all prior sessions revoked. Sign in with your new password.' };
+  }
+
+  // 2. Check local SQLite single-use cryptographic reset token first (hydrate from Supabase if container restarted)
+  let activeLocalChallenges = db
+    .prepare(
+      `SELECT id, user_id, target, code_hash, expires_at
+       FROM auth_otp_challenges
+       WHERE channel = 'password_reset'
+         AND code_hash NOT IN ('supabase_managed', 'unusable_anchor')
+         AND consumed_at IS NULL`
+    )
+    .all() as Array<{ id: string; user_id: string | null; target: string; code_hash: string; expires_at: string }>;
+
+  let matchedLocal = activeLocalChallenges.find((ch) => verifyOtpCode(recoveryToken, ch.code_hash));
+  if (!matchedLocal && admin) {
+    const { data: sbChallenges } = await admin
+      .from('auth_otp_challenges')
+      .select('id, user_id, target, code_hash, expires_at, attempts, max_attempts, created_at')
+      .eq('channel', 'password_reset')
+      .is('consumed_at', null)
+      .order('created_at', { ascending: false })
+      .limit(50);
+    if (Array.isArray(sbChallenges)) {
+      for (const sbCh of sbChallenges as Array<Record<string, unknown>>) {
+        const hashStr = String(sbCh.code_hash ?? '');
+        if (!hashStr || hashStr === 'supabase_managed' || hashStr === 'unusable_anchor') continue;
+        if (verifyOtpCode(recoveryToken, hashStr)) {
+          if (sbCh.user_id) {
+            await hydrateUserFromSupabase(db, { userId: String(sbCh.user_id) });
+          }
+          db.prepare(
+            `INSERT OR IGNORE INTO auth_otp_challenges (id, user_id, channel, target, code_hash, attempts, max_attempts, expires_at, consumed_at, created_at)
+             VALUES (?, ?, 'password_reset', ?, ?, ?, ?, ?, NULL, ?)`
+          ).run(
+            String(sbCh.id),
+            sbCh.user_id ? String(sbCh.user_id) : null,
+            String(sbCh.target),
+            hashStr,
+            Number(sbCh.attempts ?? 0),
+            Number(sbCh.max_attempts ?? 1),
+            String(sbCh.expires_at),
+            String(sbCh.created_at)
+          );
+          matchedLocal = {
+            id: String(sbCh.id),
+            user_id: sbCh.user_id ? String(sbCh.user_id) : null,
+            target: String(sbCh.target),
+            code_hash: hashStr,
+            expires_at: String(sbCh.expires_at),
+          };
+          break;
+        }
+      }
+    }
+  }
+  if (matchedLocal) {
+    if (Date.parse(matchedLocal.expires_at) <= Date.now() || !matchedLocal.user_id) {
+      const nowIso = new Date().toISOString();
+      db.prepare('UPDATE auth_otp_challenges SET consumed_at = ? WHERE id = ?').run(nowIso, matchedLocal.id);
+      if (admin) {
+        await admin.from('auth_otp_challenges').update({ consumed_at: nowIso }).eq('id', matchedLocal.id);
+      }
+      recordAuthSecurityEvent(db, {
+        user_id: matchedLocal.user_id,
+        email_or_target: matchedLocal.target,
+        event_type: 'PASSWORD_RESET_COMPLETED',
+        outcome: 'DENIED',
+        ip_address: ip,
+        detail: 'Rejected expired local password reset token.',
+      });
+      return {
+        ok: false as const,
+        status: 401,
+        error: 'INVALID_RECOVERY_TOKEN',
+        message: 'Password reset link is invalid, expired, or has already been used.',
+      };
+    }
+
+    const now = new Date().toISOString();
+    if (admin) {
+      const { data: updatedSb } = await admin
+        .from('auth_otp_challenges')
+        .update({ consumed_at: now })
+        .eq('id', matchedLocal.id)
+        .is('consumed_at', null)
+        .select('id');
+      if (Array.isArray(updatedSb) && updatedSb.length === 0) {
+        // Check if it was genuinely already consumed in Supabase
+        const { data: existingSb } = await admin
+          .from('auth_otp_challenges')
+          .select('consumed_at')
+          .eq('id', matchedLocal.id)
+          .maybeSingle();
+        if (existingSb?.consumed_at) {
+          return {
+            ok: false as const,
+            status: 401,
+            error: 'INVALID_RECOVERY_TOKEN',
+            message: 'Password reset link has already been used.',
+          };
+        }
+      }
+    }
+    const consumeRes = db
+      .prepare('UPDATE auth_otp_challenges SET consumed_at = ? WHERE id = ? AND consumed_at IS NULL')
+      .run(now, matchedLocal.id);
+    if (Number(consumeRes.changes ?? 0) !== 1) {
+      return {
+        ok: false as const,
+        status: 401,
+        error: 'INVALID_RECOVERY_TOKEN',
+        message: 'Password reset link has already been used.',
+      };
+    }
+
+    let userRow = db
+      .prepare('SELECT auth_user_id, email, supabase_user_id FROM users WHERE auth_user_id = ? AND is_demo = 0')
+      .get(matchedLocal.user_id) as { auth_user_id: string; email: string; supabase_user_id: string | null } | undefined;
+
+    if (!userRow && admin) {
+      await hydrateUserFromSupabase(db, { userId: matchedLocal.user_id });
+      userRow = db
+        .prepare('SELECT auth_user_id, email, supabase_user_id FROM users WHERE auth_user_id = ? AND is_demo = 0')
+        .get(matchedLocal.user_id) as { auth_user_id: string; email: string; supabase_user_id: string | null } | undefined;
+    }
+
+    if (!userRow) {
+      return {
+        ok: false as const,
+        status: 401,
+        error: 'INVALID_RECOVERY_TOKEN',
+        message: 'Password reset link is invalid or has expired.',
+      };
+    }
+
+    if (userRow.supabase_user_id && admin) {
+      const upd = await admin.auth.admin.updateUserById(userRow.supabase_user_id, {
+        password: input.newPassword,
+      });
+      if (upd.error) {
+        return { ok: false as const, status: 502, error: 'PASSWORD_UPDATE_FAILED', message: 'Unable to update upstream password.' };
+      }
+    }
+
+    db.prepare(
+      'UPDATE users SET password_hash = ?, failed_login_attempts = 0, locked_until = NULL, password_updated_at = ? WHERE auth_user_id = ?'
+    ).run(hashPassword(input.newPassword), now, userRow.auth_user_id);
+    revokeAllOwnerSessions(db, userRow.auth_user_id);
+    if (admin) {
+      await syncUserAndOrgToSupabase(db, userRow.auth_user_id);
+      await admin.from('auth_sessions').update({ revoked_at: now }).eq('user_id', userRow.auth_user_id).is('revoked_at', null);
+    }
+
+    recordAuthSecurityEvent(db, {
+      user_id: userRow.auth_user_id,
+      email_or_target: userRow.email,
+      event_type: 'PASSWORD_RESET_COMPLETED',
+      outcome: 'SUCCESS',
+      ip_address: ip,
+      detail: 'Password reset completed via single-use recovery token and all sessions revoked.',
+    });
+
+    return { ok: true as const, message: 'Password updated and all prior sessions revoked. Sign in with your new password.' };
+  }
+
+  // 3. Otherwise treat as Supabase recovery access_token JWT (never accept normal non-recovery login JWTs)
+  if (!supabase || !isSupabaseRecoveryJwt(recoveryToken)) {
+    recordAuthSecurityEvent(db, {
+      email_or_target: 'recovery_token',
+      event_type: 'PASSWORD_RESET_COMPLETED',
+      outcome: 'DENIED',
+      ip_address: ip,
+      detail: 'Rejected invalid, reused, or non-recovery password reset token.',
+    });
+    return {
+      ok: false as const,
+      status: 401,
+      error: 'INVALID_RECOVERY_TOKEN',
+      message: 'Password reset link is invalid, expired, or has already been used.',
+    };
+  }
+
+  const tokenFingerprint = `sb_used:${crypto.createHash('sha256').update(recoveryToken).digest('hex')}`;
+  const alreadyConsumed = db
+    .prepare(
+      `SELECT id FROM auth_otp_challenges WHERE channel = 'password_reset' AND target = ? AND consumed_at IS NOT NULL LIMIT 1`
+    )
+    .get(tokenFingerprint) as { id: string } | undefined;
+  if (alreadyConsumed) {
+    return {
+      ok: false as const,
+      status: 401,
+      error: 'INVALID_RECOVERY_TOKEN',
+      message: 'This password reset link has already been used.',
+    };
+  }
+
+  const userRes = await supabase.auth.getUser(recoveryToken);
+  if (userRes.error || !userRes.data.user) {
+    recordAuthSecurityEvent(db, {
+      email_or_target: 'recovery_jwt',
+      event_type: 'PASSWORD_RESET_COMPLETED',
+      outcome: 'DENIED',
+      ip_address: ip,
+      detail: 'Supabase rejected password recovery token.',
+    });
+    return {
+      ok: false as const,
+      status: 401,
+      error: 'INVALID_RECOVERY_TOKEN',
+      message: 'Password reset link is invalid or has expired.',
     };
   }
 
   if (admin) {
-    const upd = await admin.auth.admin.updateUserById(userRes.data.user.id, { password: newPassword });
+    const upd = await admin.auth.admin.updateUserById(userRes.data.user.id, { password: input.newPassword });
     if (upd.error) {
-      return { ok: false as const, status: 400, error: 'PASSWORD_UPDATE_FAILED', message: upd.error.message };
+      return { ok: false as const, status: 400, error: 'PASSWORD_UPDATE_FAILED', message: 'Unable to update password.' };
     }
   } else {
-    return {
-      ok: false as const,
-      status: 503,
-      error: 'SERVICE_ROLE_REQUIRED',
-      message: 'SUPABASE_SERVICE_ROLE_KEY is required on the server to complete recovery password updates.',
-    };
+    if (!recoveryRefreshToken) {
+      return {
+        ok: false as const,
+        status: 503,
+        error: 'SERVICE_ROLE_REQUIRED',
+        message: 'Supabase password reset requires either PKCE recovery flow, a recovery refresh token, or SUPABASE_SERVICE_ROLE_KEY.',
+      };
+    }
+    const sessRes = await supabase.auth.setSession({
+      access_token: recoveryToken,
+      refresh_token: recoveryRefreshToken,
+    });
+    if (sessRes.error) {
+      return {
+        ok: false as const,
+        status: 401,
+        error: 'INVALID_RECOVERY_TOKEN',
+        message: 'Recovery session expired. Request a fresh password reset link.',
+      };
+    }
+    const upd = await supabase.auth.updateUser({ password: input.newPassword });
+    if (upd.error) {
+      return { ok: false as const, status: 400, error: 'PASSWORD_UPDATE_FAILED', message: 'Unable to update password.' };
+    }
   }
+
+  const now = new Date().toISOString();
+  db.prepare(
+    `INSERT INTO auth_otp_challenges (id, user_id, channel, target, code_hash, attempts, max_attempts, expires_at, consumed_at, created_at)
+     VALUES (?, NULL, 'password_reset', ?, 'consumed_supabase_jwt', 1, 1, ?, ?, ?)`
+  ).run(generateId('pwr'), tokenFingerprint, new Date(Date.now() + 3600_000).toISOString(), now, now);
 
   const email = (userRes.data.user.email ?? '').toLowerCase();
   const localUser = db
@@ -2233,21 +3175,72 @@ export async function completePasswordResetWithSupabaseToken(
   if (localUser) {
     db.prepare(
       'UPDATE users SET password_hash = ?, failed_login_attempts = 0, locked_until = NULL, password_updated_at = ? WHERE auth_user_id = ?'
-    ).run(hashPassword(newPassword), new Date().toISOString(), localUser.auth_user_id);
+    ).run(hashPassword(input.newPassword), now, localUser.auth_user_id);
     revokeAllOwnerSessions(db, localUser.auth_user_id);
   }
 
-  return { ok: true as const, message: 'Password reset completed and prior sessions revoked.' };
+  recordAuthSecurityEvent(db, {
+    user_id: localUser?.auth_user_id ?? null,
+    email_or_target: email || 'recovery_jwt',
+    event_type: 'PASSWORD_RESET_COMPLETED',
+    outcome: 'SUCCESS',
+    ip_address: ip,
+    detail: 'Password reset completed via Supabase recovery token and all sessions revoked.',
+  });
+
+  return { ok: true as const, message: 'Password reset completed and prior sessions revoked. Sign in with your new password.' };
+}
+
+export async function completePasswordResetWithSupabaseToken(
+  db: DatabaseSync,
+  supabaseAccessToken: string,
+  newPassword: string,
+  ipAddress?: string | null
+) {
+  return completePasswordReset(db, {
+    recoveryToken: supabaseAccessToken,
+    newPassword,
+    ipAddress,
+  });
+}
+
+export async function createOAuthHandshakeRecord(
+  db: DatabaseSync | undefined,
+  provider: 'google' | 'github'
+): Promise<{ nonce: string; poll_secret: string } | null> {
+  if (!db) return null;
+  const nonce = crypto.randomBytes(16).toString('base64url');
+  const pollSecret = crypto.randomBytes(24).toString('base64url');
+  const now = new Date();
+  const expiresAt = new Date(now.getTime() + 10 * 60_000).toISOString();
+  const row = {
+    nonce,
+    poll_secret_hash: hashOtpCode(pollSecret),
+    provider,
+    status: 'PENDING',
+    result_json: null,
+    error_message: null,
+    expires_at: expiresAt,
+    created_at: now.toISOString(),
+  };
+  db.prepare(
+    `INSERT INTO oauth_handshakes (nonce, poll_secret_hash, provider, status, result_json, error_message, expires_at, created_at)
+     VALUES (?, ?, ?, 'PENDING', NULL, NULL, ?, ?)`
+  ).run(row.nonce, row.poll_secret_hash, row.provider, row.expires_at, row.created_at);
+  if (isSupabaseStoreConfigured()) {
+    await syncOAuthHandshakeToSupabase(row);
+  }
+  return { nonce, poll_secret: pollSecret };
 }
 
 export async function buildOAuthProviderUrl(
   provider: 'google' | 'github',
-  requestOrigin?: string
+  requestOrigin?: string,
+  openerOrigin?: string,
+  db?: DatabaseSync
 ) {
   const caps = await getAuthCapabilities(requestOrigin);
   const cap = provider === 'google' ? caps.methods.google_oauth : caps.methods.github_oauth;
-  const googleClientId = process.env.GOOGLE_OAUTH_CLIENT_ID?.trim();
-  const googleClientSecret = process.env.GOOGLE_OAUTH_CLIENT_SECRET?.trim();
 
   if (!cap.operational) {
     return {
@@ -2260,30 +3253,95 @@ export async function buildOAuthProviderUrl(
     };
   }
 
-  // Prefer direct Google Sign-In whenever GOOGLE_OAUTH_CLIENT_ID + GOOGLE_OAUTH_CLIENT_SECRET are configured
-  if (provider === 'google' && googleClientId && googleClientSecret) {
-    const stateJwt = signJwt(
-      {
-        iss: 'agentvault-google-state',
-        aud: 'google',
-        r: caps.callback_urls.app_oauth_callback,
-        n: crypto.randomBytes(12).toString('hex'),
-      },
-      600
-    );
-    const params = new URLSearchParams({
-      client_id: googleClientId,
-      redirect_uri: caps.callback_urls.app_oauth_callback,
-      response_type: 'code',
-      scope: 'openid email profile',
-      access_type: 'offline',
-      prompt: 'select_account',
-      state: `google.${stateJwt}`,
+  let safeOpenerOrigin = '';
+  if (openerOrigin && /^https?:\/\/[^/\s?#]+$/i.test(openerOrigin.trim())) {
+    try {
+      safeOpenerOrigin = new URL(openerOrigin.trim()).origin;
+    } catch {
+      safeOpenerOrigin = '';
+    }
+  }
+  if (!safeOpenerOrigin && requestOrigin && /^https?:\/\//i.test(requestOrigin)) {
+    try {
+      safeOpenerOrigin = new URL(requestOrigin).origin;
+    } catch {
+      safeOpenerOrigin = '';
+    }
+  }
+
+  if (provider === 'google') {
+    const mode = resolveGoogleOAuthMode({
+      supabaseGoogleEnabled: caps.google_oauth_mode === 'supabase_oauth',
     });
+
+    if (mode === 'direct_google') {
+      const { clientId: googleClientId } = getGoogleOAuthCredentials();
+      const handshake = await createOAuthHandshakeRecord(db, 'google');
+      const callbackNonce = handshake?.nonce ?? crypto.randomBytes(12).toString('hex');
+      const stateJwt = signJwt(
+        {
+          iss: 'agentvault-google-state',
+          aud: 'google',
+          r: caps.callback_urls.app_oauth_callback,
+          o: safeOpenerOrigin || caps.app_url,
+          n: callbackNonce,
+        },
+        600
+      );
+      const params = new URLSearchParams({
+        client_id: googleClientId,
+        redirect_uri: caps.callback_urls.app_oauth_callback,
+        response_type: 'code',
+        scope: 'openid email profile',
+        access_type: 'offline',
+        prompt: 'select_account',
+        state: `google.${stateJwt}`,
+      });
+      return {
+        ok: true as const,
+        url: `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`,
+        callback_url: caps.callback_urls.app_oauth_callback,
+        nonce: handshake?.nonce,
+        poll_secret: handshake?.poll_secret,
+      };
+    }
+
+    if (mode === 'supabase_oauth') {
+      const supabase = createSupabaseAnonClient();
+      if (supabase) {
+        const handshake = await createOAuthHandshakeRecord(db, 'google');
+        const { data, error } = await supabase.auth.signInWithOAuth({
+          provider: 'google',
+          options: {
+            redirectTo: caps.callback_urls.app_oauth_callback,
+            skipBrowserRedirect: true,
+          },
+        });
+        if (error || !data?.url) {
+          return {
+            ok: false as const,
+            status: 400,
+            error: 'OAUTH_URL_ERROR',
+            message: 'Unable to start Google sign-in right now. Please try email or OTP sign-in.',
+          };
+        }
+        return {
+          ok: true as const,
+          url: data.url,
+          callback_url: caps.callback_urls.app_oauth_callback,
+          nonce: handshake?.nonce,
+          poll_secret: handshake?.poll_secret,
+        };
+      }
+    }
+
     return {
-      ok: true as const,
-      url: `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`,
-      callback_url: caps.callback_urls.app_oauth_callback,
+      ok: false as const,
+      status: 503,
+      error: 'OAUTH_NOT_CONFIGURED',
+      message: 'Google sign-in is not configured.',
+      callback_urls: caps.callback_urls,
+      setup_steps: cap.setup_steps ?? [],
     };
   }
 
@@ -2307,9 +3365,10 @@ export async function buildOAuthProviderUrl(
     return { ok: true as const, url: data.url, callback_url: caps.callback_urls.app_oauth_callback };
   }
 
-  if (provider === 'github' && process.env.GITHUB_OAUTH_CLIENT_ID?.trim()) {
+  const githubClientId = getCleanEnv('GITHUB_OAUTH_CLIENT_ID');
+  if (githubClientId) {
     const params = new URLSearchParams({
-      client_id: process.env.GITHUB_OAUTH_CLIENT_ID.trim(),
+      client_id: githubClientId,
       redirect_uri: caps.callback_urls.app_oauth_callback,
       scope: 'read:user user:email',
       state: `github:${crypto.randomBytes(12).toString('hex')}`,
@@ -2325,7 +3384,7 @@ export async function buildOAuthProviderUrl(
     ok: false as const,
     status: 503,
     error: 'OAUTH_NOT_CONFIGURED',
-    message: 'Google sign-in is currently unavailable.',
+    message: 'Sign-in provider is currently unavailable.',
     callback_urls: caps.callback_urls,
     setup_steps: cap.setup_steps ?? [],
   };
@@ -2341,8 +3400,7 @@ export async function exchangeDirectGoogleCode(
     userAgent?: string | null;
   }
 ) {
-  const clientId = process.env.GOOGLE_OAUTH_CLIENT_ID?.trim() || '';
-  const clientSecret = process.env.GOOGLE_OAUTH_CLIENT_SECRET?.trim() || '';
+  const { clientId, clientSecret } = getGoogleOAuthCredentials();
   if (!clientId || !clientSecret) {
     return {
       ok: false as const,
@@ -2352,33 +3410,29 @@ export async function exchangeDirectGoogleCode(
     };
   }
 
-  let redirectUri = input.fallbackRedirectUri;
-  if (input.state) {
-    if (!input.state.startsWith('google.')) {
-      return {
-        ok: false as const,
-        status: 401,
-        error: 'INVALID_OAUTH_STATE',
-        message: 'Google sign-in state could not be verified. Please try again.',
-      };
-    }
-    const verified = verifyJwt<{ r?: string }>(
-      input.state.slice('google.'.length),
-      'agentvault-google-state',
-      'google'
-    );
-    if (!verified.valid) {
-      return {
-        ok: false as const,
-        status: 401,
-        error: 'INVALID_OAUTH_STATE',
-        message: 'Google sign-in session expired. Please try again.',
-      };
-    }
-    if (verified.payload.r) {
-      redirectUri = verified.payload.r;
-    }
+  if (!input.state || !input.state.startsWith('google.')) {
+    return {
+      ok: false as const,
+      status: 401,
+      error: 'INVALID_OAUTH_STATE',
+      message: 'Missing or invalid Google sign-in state parameter. Please try again.',
+    };
   }
+
+  const verified = verifyJwt<{ r?: string }>(
+    input.state.slice('google.'.length),
+    'agentvault-google-state',
+    'google'
+  );
+  if (!verified.valid) {
+    return {
+      ok: false as const,
+      status: 401,
+      error: 'INVALID_OAUTH_STATE',
+      message: 'Google sign-in session expired or could not be verified. Please try again.',
+    };
+  }
+  const redirectUri = verified.payload.r || input.fallbackRedirectUri;
 
   const tokenEndpoint = process.env.AGENTVAULT_GOOGLE_TOKEN_URL?.trim() || 'https://oauth2.googleapis.com/token';
   const userinfoEndpoint =

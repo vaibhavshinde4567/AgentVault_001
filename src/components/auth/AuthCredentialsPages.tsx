@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react';
-import { ArrowLeft, ArrowRight, KeyRound, Lock, Mail, ShieldAlert, UserPlus } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Check, ChevronDown, Copy, KeyRound, Lock, Mail, ShieldAlert, UserPlus } from 'lucide-react';
 import { api, setOwnerToken } from '../../api/client';
 import type { AuthCapabilitiesReport, AuthPageId, OwnerProfile } from '../../types/agentvault';
 import { evaluatePasswordStrength } from '../../utils/passwordStrength';
@@ -41,6 +41,113 @@ interface CredentialsPageProps {
   onLaunchGoogle: () => Promise<void>;
   googleBusy: boolean;
   initialRecoveryToken?: string;
+  initialRecoveryCode?: string;
+  initialRecoveryRefreshToken?: string;
+}
+
+function GoogleButtonBlock({
+  capabilities,
+  googleBusy,
+  label,
+  onLaunchGoogle,
+}: {
+  capabilities: AuthCapabilitiesReport | null;
+  googleBusy: boolean;
+  label: string;
+  onLaunchGoogle: () => Promise<void>;
+}) {
+  const [showSetupDetails, setShowSetupDetails] = useState(false);
+  const [copiedUri, setCopiedUri] = useState(false);
+  const [showRedirectHelp, setShowRedirectHelp] = useState(false);
+  const googleCap = capabilities?.methods.google_oauth;
+  const configured = googleCap ? googleCap.operational : true;
+
+  if (googleCap && !configured) {
+    return (
+      <div className="rounded-md border border-slate-800 bg-[#070B14] px-3.5 py-2.5 space-y-2">
+        <div className="flex items-center justify-between gap-2 text-xs">
+          <div className="flex items-center gap-2 text-slate-400">
+            <GoogleLogoIcon />
+            <span>Google Sign-In is not configured</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setShowSetupDetails((prev) => !prev)}
+            className="inline-flex items-center gap-1 text-[11px] text-slate-300 hover:text-white"
+          >
+            <span>Details</span>
+            <ChevronDown className={`w-3 h-3 transition-transform ${showSetupDetails ? 'rotate-180' : ''}`} aria-hidden="true" />
+          </button>
+        </div>
+        {showSetupDetails && (
+          <div className="border-t border-slate-800/80 pt-2 text-[11px] text-slate-400 space-y-1.5">
+            <p>{googleCap.reason}</p>
+            {googleCap.setup_steps?.map((step, i) => (
+              <p key={i} className="text-slate-500">
+                {i + 1}. {step}
+              </p>
+            ))}
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  const activeRedirectUri =
+    capabilities?.google_oauth_mode === 'supabase_oauth'
+      ? capabilities?.callback_urls.supabase_oauth_callback
+      : capabilities?.callback_urls.app_oauth_callback;
+
+  const copyRedirectUri = () => {
+    if (!activeRedirectUri || !navigator.clipboard) return;
+    void navigator.clipboard.writeText(activeRedirectUri);
+    setCopiedUri(true);
+    window.setTimeout(() => setCopiedUri(false), 1800);
+  };
+
+  return (
+    <div className="space-y-1.5">
+      <button
+        type="button"
+        disabled={googleBusy}
+        onClick={() => void onLaunchGoogle()}
+        className="w-full min-h-[44px] inline-flex items-center justify-center gap-2.5 px-4 py-2.5 text-xs font-medium rounded-md border border-slate-700 bg-[#070B14] text-slate-100 hover:border-slate-500 hover:bg-[#0D1424] disabled:opacity-60 transition-colors whitespace-nowrap"
+      >
+        <GoogleLogoIcon />
+        <span>{googleBusy ? 'Connecting to Google...' : label}</span>
+      </button>
+      {activeRedirectUri && (
+        <div className="flex flex-col items-end">
+          <button
+            type="button"
+            onClick={() => setShowRedirectHelp((prev) => !prev)}
+            className="text-[11px] text-slate-500 hover:text-slate-300 transition-colors"
+          >
+            {showRedirectHelp ? 'Hide Google redirect URI' : 'Need Authorized Redirect URI?'}
+          </button>
+          {showRedirectHelp && (
+            <div className="mt-1.5 w-full rounded-md border border-slate-800 bg-[#070B14] p-2.5 text-[11px] text-slate-400 space-y-1.5">
+              <p>
+                Add this exact Authorized Redirect URI in Google Cloud Console for your OAuth Client ID to prevent <code className="text-slate-200">redirect_uri_mismatch</code>:
+              </p>
+              <div className="flex items-center justify-between gap-2 rounded bg-[#0A101F] border border-slate-800 px-2 py-1.5">
+                <code className="text-[10px] font-mono text-cyan-300 break-all">{activeRedirectUri}</code>
+                <button
+                  type="button"
+                  onClick={copyRedirectUri}
+                  aria-label="Copy Google Redirect URI"
+                  className="shrink-0 inline-flex items-center gap-1 px-2 py-1 rounded border border-slate-700 text-[10px] text-slate-200 hover:border-cyan-500/50"
+                >
+                  {copiedUri ? <Check className="w-3 h-3 text-emerald-400" aria-hidden="true" /> : <Copy className="w-3 h-3" aria-hidden="true" />}
+                  <span>{copiedUri ? 'Copied' : 'Copy'}</span>
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
 }
 
 export function SignInPage({
@@ -83,20 +190,16 @@ export function SignInPage({
       <div>
         <h2 className="text-xl font-semibold tracking-tight text-slate-100">Sign in to AgentVault</h2>
         <p className="text-xs text-slate-400 mt-1">
-          Use your email and password, a one-time email code, or your Google account.
+          Use your email and password, a one-time email code, or Google when enabled.
         </p>
       </div>
 
-      {/* Primary Option 1: Continue with Google */}
-      <button
-        type="button"
-        disabled={googleBusy}
-        onClick={() => void onLaunchGoogle()}
-        className="w-full min-h-[42px] inline-flex items-center justify-center gap-2.5 px-4 py-2.5 text-xs font-medium rounded-md border border-slate-700 bg-[#070B14] text-slate-100 hover:border-slate-500 hover:bg-[#0D1424] disabled:opacity-60 transition-colors whitespace-nowrap"
-      >
-        <GoogleLogoIcon />
-        <span>{googleBusy ? 'Connecting to Google...' : 'Continue with Google'}</span>
-      </button>
+      <GoogleButtonBlock
+        capabilities={capabilities}
+        googleBusy={googleBusy}
+        label="Continue with Google"
+        onLaunchGoogle={onLaunchGoogle}
+      />
 
       <div className="relative flex items-center py-0.5">
         <div className="flex-grow border-t border-slate-800" />
@@ -118,7 +221,7 @@ export function SignInPage({
             setErrorMsg(null);
             setLoginTab('password');
           }}
-          className={`px-3 py-2 text-xs font-medium rounded transition-colors whitespace-nowrap ${
+          className={`min-h-[40px] px-3 py-2 text-xs font-medium rounded transition-colors whitespace-nowrap ${
             loginTab === 'password'
               ? 'bg-blue-600/25 text-cyan-200 border border-cyan-500/40'
               : 'text-slate-400 hover:text-slate-200 border border-transparent'
@@ -134,7 +237,7 @@ export function SignInPage({
             setErrorMsg(null);
             setLoginTab('otp');
           }}
-          className={`px-3 py-2 text-xs font-medium rounded transition-colors whitespace-nowrap ${
+          className={`min-h-[40px] px-3 py-2 text-xs font-medium rounded transition-colors whitespace-nowrap ${
             loginTab === 'otp'
               ? 'bg-blue-600/25 text-cyan-200 border border-cyan-500/40'
               : 'text-slate-400 hover:text-slate-200 border border-transparent'
@@ -182,7 +285,7 @@ export function SignInPage({
             />
 
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-              <label className="inline-flex items-center gap-2 text-slate-300 cursor-pointer">
+              <label className="inline-flex items-center gap-2 text-slate-300 cursor-pointer min-h-[36px]">
                 <input
                   type="checkbox"
                   checked={rememberMe}
@@ -194,7 +297,7 @@ export function SignInPage({
               <button
                 type="button"
                 onClick={() => onNavigate('forgot-password')}
-                className="text-cyan-400 hover:text-cyan-300 font-medium whitespace-nowrap"
+                className="min-h-[36px] text-cyan-400 hover:text-cyan-300 font-medium whitespace-nowrap"
               >
                 Forgot password?
               </button>
@@ -204,7 +307,7 @@ export function SignInPage({
               type="submit"
               disabled={submitting}
               aria-busy={submitting}
-              className="w-full min-h-[42px] inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-semibold text-white bg-blue-600 rounded-md hover:bg-blue-500 disabled:opacity-60 transition-colors ops-focus-glow whitespace-nowrap"
+              className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-semibold text-white bg-blue-600 rounded-md hover:bg-blue-500 disabled:opacity-60 transition-colors ops-focus-glow whitespace-nowrap"
             >
               <Lock className="w-3.5 h-3.5" aria-hidden="true" />
               <span>{submitting ? 'Signing In...' : 'Sign In'}</span>
@@ -223,7 +326,7 @@ export function SignInPage({
         <button
           type="button"
           onClick={() => onNavigate('create-account')}
-          className="inline-flex items-center gap-1.5 text-cyan-300 hover:text-cyan-200 font-medium whitespace-nowrap"
+          className="min-h-[36px] inline-flex items-center gap-1.5 text-cyan-300 hover:text-cyan-200 font-medium whitespace-nowrap"
         >
           <UserPlus className="w-3.5 h-3.5" aria-hidden="true" />
           <span>Create an account</span>
@@ -234,6 +337,7 @@ export function SignInPage({
 }
 
 export function CreateAccountPage({
+  capabilities,
   onNavigate,
   onAuthenticated,
   onLaunchGoogle,
@@ -285,19 +389,16 @@ export function CreateAccountPage({
       <div>
         <h2 className="text-xl font-semibold tracking-tight text-slate-100">Create your AgentVault account</h2>
         <p className="text-xs text-slate-400 mt-1">
-          Set up your private workspace in seconds.
+          Set up your private vault and workspace in seconds.
         </p>
       </div>
 
-      <button
-        type="button"
-        disabled={googleBusy}
-        onClick={() => void onLaunchGoogle()}
-        className="w-full min-h-[42px] inline-flex items-center justify-center gap-2.5 px-4 py-2.5 text-xs font-medium rounded-md border border-slate-700 bg-[#070B14] text-slate-100 hover:border-slate-500 hover:bg-[#0D1424] disabled:opacity-60 transition-colors whitespace-nowrap"
-      >
-        <GoogleLogoIcon />
-        <span>{googleBusy ? 'Connecting to Google...' : 'Sign up with Google'}</span>
-      </button>
+      <GoogleButtonBlock
+        capabilities={capabilities}
+        googleBusy={googleBusy}
+        label="Sign up with Google"
+        onLaunchGoogle={onLaunchGoogle}
+      />
 
       <div className="relative flex items-center py-0.5">
         <div className="flex-grow border-t border-slate-800" />
@@ -323,7 +424,7 @@ export function CreateAccountPage({
             minLength={2}
             value={displayName}
             onChange={(e) => setDisplayName(e.target.value)}
-            placeholder="Jordan Patel"
+            placeholder="Maya Lin"
             className="w-full px-3 py-2.5 text-xs border border-slate-700 rounded-md bg-[#070B14] text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-cyan-400"
           />
         </div>
@@ -369,7 +470,7 @@ export function CreateAccountPage({
           type="submit"
           disabled={submitting}
           aria-busy={submitting}
-          className="w-full min-h-[42px] inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-semibold text-white bg-blue-600 rounded-md hover:bg-blue-500 disabled:opacity-60 transition-colors ops-focus-glow whitespace-nowrap"
+          className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-semibold text-white bg-blue-600 rounded-md hover:bg-blue-500 disabled:opacity-60 transition-colors ops-focus-glow whitespace-nowrap"
         >
           <UserPlus className="w-3.5 h-3.5" aria-hidden="true" />
           <span>{submitting ? 'Creating Account...' : 'Create Account'}</span>
@@ -381,7 +482,7 @@ export function CreateAccountPage({
         <button
           type="button"
           onClick={() => onNavigate('sign-in')}
-          className="text-cyan-300 hover:text-cyan-200 font-medium inline-flex items-center gap-1 whitespace-nowrap"
+          className="min-h-[36px] text-cyan-300 hover:text-cyan-200 font-medium inline-flex items-center gap-1 whitespace-nowrap"
         >
           <span>Sign in</span>
           <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
@@ -392,6 +493,7 @@ export function CreateAccountPage({
 }
 
 export function ForgotPasswordPage({
+  capabilities,
   onNavigate,
 }: Pick<CredentialsPageProps, 'capabilities' | 'onNavigate'>) {
   const [email, setEmail] = useState('');
@@ -399,6 +501,8 @@ export function ForgotPasswordPage({
   const [cooldown, setCooldown] = useState(0);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const devSinkActive = capabilities?.free_otp?.email_delivery_engine === 'dev_mailbox';
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -438,13 +542,18 @@ export function ForgotPasswordPage({
         </button>
         <h2 className="text-xl font-semibold tracking-tight text-slate-100">Reset your password</h2>
         <p className="text-xs text-slate-400 mt-1">
-          Enter your email address and AgentVault will send password reset instructions if an account exists.
+          Enter your email address and we will send a single-use reset link if an account exists.
         </p>
       </div>
 
       {statusMsg && (
-        <div role="status" className="px-3.5 py-2.5 rounded-md bg-emerald-950/50 border border-emerald-500/40 text-xs text-emerald-200">
-          {statusMsg}
+        <div role="status" className="px-3.5 py-2.5 rounded-md bg-emerald-950/50 border border-emerald-500/40 text-xs text-emerald-200 space-y-1.5">
+          <div>{statusMsg}</div>
+          {devSinkActive && (
+            <div className="text-[11px] text-emerald-300/90">
+              Local dev mode active: inspect the generated link via <span className="font-mono">/v1/dev/mailbox</span>.
+            </div>
+          )}
         </div>
       )}
       {errorMsg && (
@@ -473,7 +582,7 @@ export function ForgotPasswordPage({
           type="submit"
           disabled={sending || cooldown > 0}
           aria-busy={sending}
-          className="w-full min-h-[42px] inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-semibold text-white bg-blue-600 rounded-md hover:bg-blue-500 disabled:opacity-50 transition-colors whitespace-nowrap"
+          className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-semibold text-white bg-blue-600 rounded-md hover:bg-blue-500 disabled:opacity-50 transition-colors whitespace-nowrap"
         >
           <Mail className="w-3.5 h-3.5" aria-hidden="true" />
           <span>
@@ -489,15 +598,15 @@ export function ForgotPasswordPage({
       <div className="border-t border-slate-800 pt-4 flex flex-wrap items-center justify-between gap-2 text-xs">
         <button
           type="button"
-          onClick={() => onNavigate('reset-password')}
-          className="text-cyan-300 hover:text-cyan-200"
+          onClick={() => onNavigate('sign-in')}
+          className="text-slate-400 hover:text-slate-200"
         >
-          Have a reset token?
+          Back to Sign In
         </button>
         <button
           type="button"
           onClick={() => onNavigate('account-recovery')}
-          className="text-slate-300 hover:text-white"
+          className="text-cyan-300 hover:text-cyan-200"
         >
           Use a recovery code instead
         </button>
@@ -508,23 +617,28 @@ export function ForgotPasswordPage({
 
 export function ResetPasswordPage({
   initialRecoveryToken = '',
+  initialRecoveryCode = '',
+  initialRecoveryRefreshToken = '',
   onNavigate,
-}: Pick<CredentialsPageProps, 'initialRecoveryToken' | 'onNavigate'>) {
-  const [recoveryToken, setRecoveryToken] = useState(initialRecoveryToken);
+}: Pick<
+  CredentialsPageProps,
+  'initialRecoveryToken' | 'initialRecoveryCode' | 'initialRecoveryRefreshToken' | 'onNavigate'
+>) {
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
+  const hasValidLinkCredential = Boolean(initialRecoveryToken.trim() || initialRecoveryCode.trim());
   const policy = evaluatePasswordStrength(newPassword);
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
     setStatusMsg(null);
-    if (!recoveryToken.trim()) {
-      setErrorMsg('Enter the reset token from your email, or use a recovery code.');
+    if (!hasValidLinkCredential) {
+      setErrorMsg('Your password reset link is missing or expired. Request a new reset link.');
       return;
     }
     if (!policy.valid) {
@@ -539,7 +653,9 @@ export function ResetPasswordPage({
     setSubmitting(true);
     try {
       const res = await api.resetPassword({
-        recovery_token: recoveryToken.trim(),
+        recovery_token: initialRecoveryToken.trim() || undefined,
+        code: initialRecoveryCode.trim() || undefined,
+        recovery_refresh_token: initialRecoveryRefreshToken.trim() || undefined,
         new_password: newPassword,
       });
       setStatusMsg(res.message);
@@ -587,43 +703,52 @@ export function ResetPasswordPage({
         </div>
       )}
 
-      <form onSubmit={handleSubmit} className="space-y-4">
-        <div>
-          <label htmlFor="reset-token" className="block text-xs font-medium text-slate-300 mb-1.5">
-            Reset Token
-          </label>
-          <input
-            id="reset-token"
-            type="text"
-            required
-            value={recoveryToken}
-            onChange={(e) => setRecoveryToken(e.target.value)}
-            placeholder="Paste reset token from your email"
-            className="w-full px-3 py-2.5 text-xs border border-slate-700 rounded-md bg-[#070B14] text-slate-100 font-mono placeholder:text-slate-500 focus:outline-none focus:border-cyan-400"
-          />
+      {!hasValidLinkCredential && !statusMsg ? (
+        <div className="rounded-md border border-amber-500/35 bg-amber-950/30 p-4 space-y-3 text-xs">
+          <p className="text-amber-200">
+            This password reset page needs an active reset link from your email. Request a fresh link or use an MFA recovery code.
+          </p>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={() => onNavigate('forgot-password')}
+              className="min-h-[40px] px-3.5 py-2 rounded-md bg-blue-600 text-white font-semibold hover:bg-blue-500"
+            >
+              Request Reset Link
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigate('account-recovery')}
+              className="min-h-[40px] px-3.5 py-2 rounded-md border border-slate-700 bg-[#070B14] text-slate-200 hover:border-slate-500"
+            >
+              Use Recovery Code
+            </button>
+          </div>
         </div>
+      ) : (
+        <form onSubmit={handleSubmit} className="space-y-4">
+          <PasswordFieldGroup
+            id="reset-new-password"
+            label="New Password"
+            value={newPassword}
+            onChange={setNewPassword}
+            autoComplete="new-password"
+            showStrength
+            confirmValue={confirmPassword}
+            onConfirmChange={setConfirmPassword}
+          />
 
-        <PasswordFieldGroup
-          id="reset-new-password"
-          label="New Password"
-          value={newPassword}
-          onChange={setNewPassword}
-          autoComplete="new-password"
-          showStrength
-          confirmValue={confirmPassword}
-          onConfirmChange={setConfirmPassword}
-        />
-
-        <button
-          type="submit"
-          disabled={submitting}
-          aria-busy={submitting}
-          className="w-full min-h-[42px] inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-semibold text-white bg-blue-600 rounded-md hover:bg-blue-500 disabled:opacity-60 transition-colors whitespace-nowrap"
-        >
-          <KeyRound className="w-3.5 h-3.5" aria-hidden="true" />
-          <span>{submitting ? 'Updating Password...' : 'Update Password'}</span>
-        </button>
-      </form>
+          <button
+            type="submit"
+            disabled={submitting || Boolean(statusMsg)}
+            aria-busy={submitting}
+            className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-semibold text-white bg-blue-600 rounded-md hover:bg-blue-500 disabled:opacity-60 transition-colors whitespace-nowrap"
+          >
+            <KeyRound className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>{submitting ? 'Updating Password...' : 'Update Password'}</span>
+          </button>
+        </form>
+      )}
 
       <div className="border-t border-slate-800 pt-4 flex items-center justify-between text-xs">
         <button

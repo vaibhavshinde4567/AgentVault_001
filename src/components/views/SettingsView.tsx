@@ -1,13 +1,18 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import {
+  Brain,
   Copy,
   Database,
   KeyRound,
   LogOut,
   MonitorSmartphone,
+  Plus,
+  Radar,
   RefreshCw,
   RotateCcw,
+  ShieldAlert,
   ShieldCheck,
+  Trash2,
   UserPlus,
   Users,
 } from 'lucide-react';
@@ -19,7 +24,10 @@ import type {
   DashboardOverview,
   OrganizationMemberItem,
   OwnerProfile,
-  PrivateJudgeStatusResponse,
+  PatrolBriefingRecord,
+  PatrolSettingsRecord,
+  ProviderProbeResult,
+  SentinelMemoryItem,
   SystemHealthReport,
   UserRole,
 } from '../../types/agentvault';
@@ -53,6 +61,19 @@ export function SettingsView({
   const [securityEvents, setSecurityEvents] = useState<AuthSecurityEventItem[]>([]);
   const [members, setMembers] = useState<OrganizationMemberItem[]>([]);
 
+  // Patrol, Memory, Kill Switch & Integration Probes
+  const [killSwitchActive, setKillSwitchActive] = useState(false);
+  const [killSwitchBusy, setKillSwitchBusy] = useState(false);
+  const [patrolSettings, setPatrolSettings] = useState<PatrolSettingsRecord | null>(null);
+  const [patrolBriefings, setPatrolBriefings] = useState<PatrolBriefingRecord[]>([]);
+  const [patrolBusy, setPatrolBusy] = useState(false);
+  const [memories, setMemories] = useState<SentinelMemoryItem[]>([]);
+  const [newMemoryFact, setNewMemoryFact] = useState('');
+  const [newMemoryCategory, setNewMemoryCategory] = useState('preference');
+  const [memoryBusy, setMemoryBusy] = useState(false);
+  const [integrationProbes, setIntegrationProbes] = useState<ProviderProbeResult[]>([]);
+  const [probingIntegrations, setProbingIntegrations] = useState(false);
+
   // TOTP MFA enrollment state
   const [mfaEnrollData, setMfaEnrollData] = useState<{
     secret: string;
@@ -74,28 +95,29 @@ export function SettingsView({
   const [profileName, setProfileName] = useState(owner?.display_name ?? '');
   const [savingProfile, setSavingProfile] = useState(false);
 
-  // Target-owner-only Private Judge Environment state
-  const [privateJudge, setPrivateJudge] = useState<PrivateJudgeStatusResponse | null>(null);
-  const [judgeBusy, setJudgeBusy] = useState(false);
-
   useEffect(() => {
     setProfileName(owner?.display_name ?? '');
   }, [owner?.auth_user_id, owner?.display_name]);
 
-  const loadSecurityContext = useCallback(async () => {
+  const loadSettingsState = useCallback(async () => {
     try {
-      const [capRes, meRes, pjRes] = await Promise.all([
+      const [capRes, meRes, ksRes, patrolRes, memRes] = await Promise.all([
         api.authCapabilities(),
         api.authMe(),
-        api.privateJudgeStatus().catch(() => ({ authorized: false })),
+        api.getKillSwitch().catch(() => ({ active: false })),
+        api.getPatrolSettings().catch(() => ({ settings: null, briefings: [] })),
+        api.listMemories().catch(() => ({ memories: [] })),
       ]);
       setCapabilities(capRes);
       setSessions(meRes.sessions);
       setSecurityEvents(meRes.security_events);
       setMembers(meRes.members);
-      setPrivateJudge(pjRes);
+      setKillSwitchActive(ksRes.active);
+      setPatrolSettings(patrolRes.settings);
+      setPatrolBriefings(patrolRes.briefings);
+      setMemories(memRes.memories);
     } catch {
-      // ignore if session expired or transient error
+      // ignore transient error
     }
   }, []);
 
@@ -104,6 +126,7 @@ export function SettingsView({
     try {
       const res = await api.systemHealth();
       setHealthReport(res);
+      setKillSwitchActive(res.kill_switch);
     } catch {
       // ignore transient error
     } finally {
@@ -113,8 +136,99 @@ export function SettingsView({
 
   useEffect(() => {
     void loadSystemHealth();
-    void loadSecurityContext();
-  }, [loadSystemHealth, loadSecurityContext, owner?.auth_user_id, owner?.aal, owner?.mfa_enabled]);
+    void loadSettingsState();
+  }, [loadSystemHealth, loadSettingsState, owner?.auth_user_id, owner?.aal, owner?.mfa_enabled]);
+
+  const handleToggleKillSwitch = async () => {
+    setKillSwitchBusy(true);
+    setErrorMsg(null);
+    setStatusMsg(null);
+    try {
+      const res = await api.setKillSwitch(!killSwitchActive);
+      setKillSwitchActive(res.active);
+      await onResetComplete();
+      setStatusMsg(
+        res.active
+          ? 'Emergency Global Kill Switch ACTIVATED — all agent tools and runs are halted.'
+          : 'Emergency Global Kill Switch deactivated.'
+      );
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to toggle kill switch.');
+    } finally {
+      setKillSwitchBusy(false);
+    }
+  };
+
+  const handleUpdatePatrol = async (patch: { enabled?: boolean; email_delivery?: boolean }) => {
+    setPatrolBusy(true);
+    setErrorMsg(null);
+    try {
+      const res = await api.updatePatrolSettings(patch);
+      setPatrolSettings(res.settings);
+      setStatusMsg('Daily Patrol preferences saved.');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to update patrol settings.');
+    } finally {
+      setPatrolBusy(false);
+    }
+  };
+
+  const handleTriggerPatrolNow = async () => {
+    setPatrolBusy(true);
+    setErrorMsg(null);
+    setStatusMsg(null);
+    try {
+      const res = await api.triggerPatrolNow();
+      await loadSettingsState();
+      await onResetComplete();
+      setStatusMsg(`Daily Patrol run ${res.run.id} completed (${res.run.status}).`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to run Daily Patrol.');
+    } finally {
+      setPatrolBusy(false);
+    }
+  };
+
+  const handleAddMemory = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!newMemoryFact.trim()) return;
+    setMemoryBusy(true);
+    setErrorMsg(null);
+    try {
+      const res = await api.addMemory(newMemoryFact.trim(), newMemoryCategory);
+      setMemories((prev) => [res.memory, ...prev]);
+      setNewMemoryFact('');
+      setStatusMsg('Verified user fact saved to Sentinel memory.');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to save memory.');
+    } finally {
+      setMemoryBusy(false);
+    }
+  };
+
+  const handleDeleteMemory = async (id: string) => {
+    setErrorMsg(null);
+    try {
+      await api.deleteMemory(id);
+      setMemories((prev) => prev.filter((m) => m.id !== id));
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to delete memory.');
+    }
+  };
+
+  const handleProbeIntegrations = async () => {
+    setProbingIntegrations(true);
+    setErrorMsg(null);
+    try {
+      const res = await api.verifyIntegrations();
+      setIntegrationProbes(res.results);
+      setStatusMsg('Live server integration checks completed.');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Integration probe failed.');
+    } finally {
+      setProbingIntegrations(false);
+    }
+  };
 
   const switchDemoOwner = async (userId: 'usr_alex' | 'usr_blair') => {
     setErrorMsg(null);
@@ -133,37 +247,8 @@ export function SettingsView({
     await api.resetDemo();
     await onResetComplete();
     await loadSystemHealth();
-    await loadSecurityContext();
+    await loadSettingsState();
     setStatusMsg('Sandbox database reset to clean synthetic seed state.');
-  };
-
-  const handlePrivateJudgeAction = async (action: 'initialize' | 'reseed' | 'reset') => {
-    setErrorMsg(null);
-    setStatusMsg(null);
-    setJudgeBusy(true);
-    try {
-      if (action === 'initialize') {
-        const res = await api.privateJudgeInitialize();
-        setStatusMsg(
-          `Private Judge environment ready (${res.run.agents_created} agents, ${res.run.executed_scenarios_count} executed scenarios, ${res.run.sentinel_investigations_count} Sentinel investigations).`
-        );
-      } else if (action === 'reseed') {
-        const res = await api.privateJudgeReseed();
-        setStatusMsg(
-          `Private Judge environment reseeded cleanly (${res.run.executed_scenarios_count} executed scenarios verified).`
-        );
-      } else {
-        const res = await api.privateJudgeReset();
-        setStatusMsg(`${res.message} Removed ${res.total_deleted} tagged record(s).`);
-      }
-      await onResetComplete();
-      await loadSystemHealth();
-      await loadSecurityContext();
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Private Judge action failed');
-    } finally {
-      setJudgeBusy(false);
-    }
   };
 
   const handleBeginMfaEnroll = async () => {
@@ -189,7 +274,7 @@ export function SettingsView({
       setMfaEnrollData(null);
       setMfaEnrollCode('');
       await onOwnerChanged(res.owner);
-      await loadSecurityContext();
+      await loadSettingsState();
       setStatusMsg('TOTP Authenticator MFA enabled and session elevated to AAL2. Save your recovery codes below.');
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Invalid TOTP confirmation code');
@@ -205,7 +290,7 @@ export function SettingsView({
       setOwnerToken(res.access_token);
       setMfaStepUpCode('');
       await onOwnerChanged(res.owner);
-      await loadSecurityContext();
+      await loadSettingsState();
       setStatusMsg('Session elevated to AAL2.');
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to verify MFA code');
@@ -222,7 +307,7 @@ export function SettingsView({
       setIssuedRecoveryCodes([]);
       const me = await api.authMe();
       await onOwnerChanged(me.owner);
-      await loadSecurityContext();
+      await loadSettingsState();
       setStatusMsg('Authenticator App MFA disabled.');
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to disable MFA');
@@ -238,7 +323,7 @@ export function SettingsView({
         await onSignOut();
         return;
       }
-      await loadSecurityContext();
+      await loadSettingsState();
       setStatusMsg(`Revoked session ${sessionId}.`);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to revoke session');
@@ -250,7 +335,7 @@ export function SettingsView({
     setStatusMsg(null);
     try {
       const res = await api.revokeAllOtherSessions(true);
-      await loadSecurityContext();
+      await loadSettingsState();
       setStatusMsg(`Revoked ${res.revoked_count} other active session(s).`);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to revoke sessions');
@@ -276,7 +361,7 @@ export function SettingsView({
       setInviteName('');
       setInviteEmail('');
       setInvitePassword('');
-      await loadSecurityContext();
+      await loadSettingsState();
       setStatusMsg(`Added ${res.member.display_name} (${res.member.role}) to organization ${res.member.organization_id}.`);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to invite member');
@@ -301,11 +386,9 @@ export function SettingsView({
     setStatusMsg(null);
     setSavingProfile(true);
     try {
-      const res = await api.updateProfile({
-        display_name: profileName.trim(),
-      });
+      const res = await api.updateProfile({ display_name: profileName.trim() });
       await onOwnerChanged(res.owner);
-      await loadSecurityContext();
+      await loadSettingsState();
       setStatusMsg('Profile updated.');
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to save profile');
@@ -321,7 +404,7 @@ export function SettingsView({
     }
   };
 
-  const integrations = overview?.integrations;
+  const geminiStatus = healthReport?.gemini ?? overview?.gemini;
   const supabaseStatus = healthReport?.supabase ?? overview?.supabase;
   const normalizedRole = String(owner?.role ?? 'owner').toLowerCase();
   const canManageMembers = normalizedRole === 'owner' || normalizedRole === 'admin';
@@ -329,13 +412,12 @@ export function SettingsView({
 
   return (
     <div className="space-y-8">
-      <div className="border-b border-slate-800 pb-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+      <div className="border-b border-slate-800 pb-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h1 className="text-xl font-semibold text-slate-100">
-            Settings, Authentication Security &amp; Tenant Isolation
-          </h1>
+          <p className="text-xs font-medium text-cyan-400">Safety Controls, Auth &amp; Integrations</p>
+          <h1 className="text-2xl font-semibold tracking-tight text-slate-100 mt-1">Settings</h1>
           <p className="text-sm text-slate-400 mt-1">
-            Manage your profile, authenticator verification, active sessions, team roles, and workspace security.
+            Control the emergency Kill Switch, Daily Patrol schedule, Sentinel memory, MFA, sessions, and server health.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -369,13 +451,191 @@ export function SettingsView({
         </div>
       )}
 
+      {/* Emergency Global Kill Switch */}
+      <section
+        aria-label="Emergency Global Kill Switch"
+        className={`ops-surface rounded-lg p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4 ${
+          killSwitchActive ? 'border border-rose-500/60 bg-rose-950/20' : ''
+        }`}
+      >
+        <div className="flex items-start gap-3">
+          <ShieldAlert
+            className={`w-5 h-5 mt-0.5 shrink-0 ${killSwitchActive ? 'text-rose-400' : 'text-amber-400'}`}
+            aria-hidden="true"
+          />
+          <div className="space-y-1">
+            <div className="flex items-center gap-2">
+              <h2 className="text-base font-semibold text-slate-100">Emergency Global Kill Switch</h2>
+              <StatusLabel value={killSwitchActive ? 'ACTIVE' : 'OFF'} />
+            </div>
+            <p className="text-xs text-slate-400">
+              Immediately halts all Sentinel autonomous runs, ShopBot runs, and gateway tool executions across the server.
+            </p>
+          </div>
+        </div>
+        {canManageMembers && (
+          <button
+            type="button"
+            disabled={killSwitchBusy}
+            onClick={() => void handleToggleKillSwitch()}
+            className={`px-4 py-2 text-xs font-semibold rounded-md whitespace-nowrap shrink-0 ${
+              killSwitchActive
+                ? 'bg-emerald-600 text-white hover:bg-emerald-500'
+                : 'bg-rose-600 text-white hover:bg-rose-500'
+            } disabled:opacity-50`}
+          >
+            {killSwitchBusy
+              ? 'Updating...'
+              : killSwitchActive
+                ? 'Deactivate Kill Switch'
+                : 'Activate Kill Switch'}
+          </button>
+        )}
+      </section>
+
+      {/* Daily Patrol & Sentinel Memory */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <section aria-label="Daily Patrol Settings" className="ops-surface rounded-lg p-6 space-y-4">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Radar className="w-4 h-4 text-cyan-400" aria-hidden="true" />
+              <h2 className="text-base font-semibold text-slate-100">Daily Patrol</h2>
+            </div>
+            {canManageMembers && (
+              <button
+                type="button"
+                disabled={patrolBusy}
+                onClick={() => void handleTriggerPatrolNow()}
+                className="px-3 py-1.5 text-xs font-semibold text-white bg-blue-600 rounded hover:bg-blue-500 disabled:opacity-50"
+              >
+                {patrolBusy ? 'Running...' : 'Run Patrol Now'}
+              </button>
+            )}
+          </div>
+          <p className="text-xs text-slate-400">
+            Runs a scheduled vault, password-expiry, and agent-activity sweep every 24 hours and summarizes changes.
+          </p>
+
+          <div className="space-y-3 text-xs">
+            <label className="flex items-center justify-between p-3 rounded bg-[#070B14] border border-slate-800 cursor-pointer">
+              <div>
+                <div className="font-medium text-slate-100">Enable 24-hour Automated Patrol</div>
+                <div className="text-[11px] text-slate-400">Allows CRON_SECRET patrol sweeps for this workspace</div>
+              </div>
+              <input
+                type="checkbox"
+                disabled={!canManageMembers || patrolBusy}
+                checked={Boolean(patrolSettings?.enabled)}
+                onChange={(e) => void handleUpdatePatrol({ enabled: e.target.checked })}
+                className="w-4 h-4 accent-cyan-400"
+              />
+            </label>
+
+            <label className="flex items-center justify-between p-3 rounded bg-[#070B14] border border-slate-800 cursor-pointer">
+              <div>
+                <div className="font-medium text-slate-100">Email Briefing to Owner Only</div>
+                <div className="text-[11px] text-slate-400">Opt-in summary sent exclusively to {owner?.email}</div>
+              </div>
+              <input
+                type="checkbox"
+                disabled={!canManageMembers || patrolBusy}
+                checked={Boolean(patrolSettings?.email_delivery)}
+                onChange={(e) => void handleUpdatePatrol({ email_delivery: e.target.checked })}
+                className="w-4 h-4 accent-cyan-400"
+              />
+            </label>
+
+            <div className="text-[11px] font-mono text-slate-400">
+              Last Patrol Run:{' '}
+              {patrolSettings?.last_run_at
+                ? new Date(patrolSettings.last_run_at).toLocaleString()
+                : 'Not yet run'}{' '}
+              · Briefings stored: {patrolBriefings.length}
+            </div>
+          </div>
+        </section>
+
+        <section aria-label="Sentinel Memory" className="ops-surface rounded-lg p-6 space-y-4">
+          <div className="flex items-center gap-2">
+            <Brain className="w-4 h-4 text-cyan-400" aria-hidden="true" />
+            <h2 className="text-base font-semibold text-slate-100">Sentinel Memory ({memories.length})</h2>
+          </div>
+          <p className="text-xs text-slate-400">
+            Stores verified owner preferences and confirmed security findings. Untrusted fetched web pages are never written to memory.
+          </p>
+
+          {canManageMembers && (
+            <form onSubmit={handleAddMemory} className="flex flex-col sm:flex-row gap-2">
+              <select
+                aria-label="Memory category"
+                value={newMemoryCategory}
+                onChange={(e) => setNewMemoryCategory(e.target.value)}
+                className="px-2.5 py-2 text-xs bg-[#070B14] border border-slate-700 rounded text-slate-200 font-mono"
+              >
+                <option value="preference">preference</option>
+                <option value="security">security</option>
+                <option value="general">general</option>
+              </select>
+              <input
+                type="text"
+                aria-label="New verified memory fact"
+                value={newMemoryFact}
+                onChange={(e) => setNewMemoryFact(e.target.value)}
+                placeholder="e.g. Always treat Flipkart purchases over ₹1,000 as approval-required"
+                className="flex-1 px-3 py-2 text-xs bg-[#070B14] border border-slate-700 rounded text-slate-100"
+              />
+              <button
+                type="submit"
+                disabled={memoryBusy || !newMemoryFact.trim()}
+                className="inline-flex items-center justify-center gap-1 px-3 py-2 text-xs font-semibold text-white bg-blue-600 rounded hover:bg-blue-500 disabled:opacity-50 shrink-0"
+              >
+                <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Add</span>
+              </button>
+            </form>
+          )}
+
+          <div className="space-y-2 max-h-[210px] overflow-y-auto">
+            {memories.length === 0 ? (
+              <div className="p-3 rounded bg-[#070B14] border border-slate-800 text-xs text-slate-400">
+                No memory facts recorded yet.
+              </div>
+            ) : (
+              memories.map((mem) => (
+                <div
+                  key={mem.id}
+                  className="p-3 rounded bg-[#070B14] border border-slate-800 flex items-start justify-between gap-2 text-xs"
+                >
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex flex-wrap items-center gap-2 font-mono text-[10px]">
+                      <span className="text-cyan-300">{mem.source}</span>
+                      <span className="text-slate-500">·</span>
+                      <span className="text-slate-400">{mem.category}</span>
+                    </div>
+                    <p className="text-slate-200">{mem.fact}</p>
+                  </div>
+                  {canManageMembers && (
+                    <button
+                      type="button"
+                      aria-label={`Delete memory ${mem.id}`}
+                      onClick={() => void handleDeleteMemory(mem.id)}
+                      className="p-1.5 text-slate-400 hover:text-rose-300 shrink-0"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+              ))
+            )}
+          </div>
+        </section>
+      </div>
+
       {/* Account Profile */}
       <section aria-label="Account Profile" className="ops-surface rounded-lg p-6 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <div>
-            <h2 className="text-base font-semibold text-slate-100">
-              Account Profile
-            </h2>
+            <h2 className="text-base font-semibold text-slate-100">Account Profile</h2>
             <p className="text-xs text-slate-400">
               Manage your workspace display name and view your registered sign-in email.
             </p>
@@ -385,7 +645,7 @@ export function SettingsView({
 
         {owner?.is_demo ? (
           <div className="p-3 rounded-md bg-[#070B14] border border-slate-800 text-xs text-slate-300">
-            Currently viewing isolated Demo workspace (<span className="font-mono text-cyan-300">{owner.auth_user_id}</span>). Open the Auth Portal to create or sign in to a personal account.
+            Currently viewing isolated Demo workspace (<span className="font-mono text-cyan-300">{owner.auth_user_id}</span>). Open the Auth Portal to sign in to your own account.
           </div>
         ) : (
           <form onSubmit={handleSaveProfile} className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
@@ -414,17 +674,15 @@ export function SettingsView({
         )}
       </section>
 
-      {/* TOTP Authenticator MFA & AAL2 Step-Up */}
+      {/* TOTP Authenticator MFA */}
       <section aria-label="Authenticator App MFA" className="ops-surface rounded-lg p-6 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
             <ShieldCheck className="w-4 h-4 text-cyan-400" aria-hidden="true" />
             <div>
-              <h2 className="text-base font-semibold text-slate-100">
-                Authenticator App MFA (TOTP · RFC 6238)
-              </h2>
+              <h2 className="text-base font-semibold text-slate-100">Authenticator App MFA (TOTP · RFC 6238)</h2>
               <p className="text-xs text-slate-400">
-                When enabled, sensitive admin actions (key rotation, delegation, approvals, role updates, and session revocation) enforce AAL2 verification.
+                When enabled, sensitive admin actions (Kill Switch, policy publishing, role updates, and session revocation) enforce AAL2 verification.
               </p>
             </div>
           </div>
@@ -453,11 +711,7 @@ export function SettingsView({
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-12 gap-5 p-4 rounded-md bg-[#070B14] border border-slate-800">
                 <div className="md:col-span-4 flex flex-col items-center justify-center bg-[#060A13] border border-slate-800 rounded-md p-4">
-                  <img
-                    src={mfaEnrollData.qr_data_url}
-                    alt="AgentVault TOTP QR Code"
-                    className="w-44 h-44 rounded"
-                  />
+                  <img src={mfaEnrollData.qr_data_url} alt="AgentVault TOTP QR Code" className="w-44 h-44 rounded" />
                   <span className="text-[11px] text-slate-400 mt-2 text-center">
                     Scan with Google Authenticator, 1Password, or Authy
                   </span>
@@ -479,11 +733,10 @@ export function SettingsView({
                       </button>
                     </div>
                   </div>
-
                   <form onSubmit={handleConfirmMfaEnroll} className="space-y-3">
                     <div>
                       <label htmlFor="enroll-totp-code" className="block text-xs font-medium text-slate-300 mb-1">
-                        Enter 6-Digit Code from Authenticator App to Activate
+                        Enter 6-Digit Code to Activate
                       </label>
                       <input
                         id="enroll-totp-code"
@@ -546,7 +799,7 @@ export function SettingsView({
             )}
 
             <form onSubmit={handleDisableMfa} className="p-4 rounded-md bg-[#070B14] border border-slate-800 space-y-3">
-              <div className="text-xs font-medium text-slate-300">Disable TOTP MFA (Requires AAL2 &amp; Current Code)</div>
+              <div className="text-xs font-medium text-slate-300">Disable TOTP MFA</div>
               <div className="flex items-center gap-2">
                 <input
                   aria-label="TOTP code to disable MFA"
@@ -571,7 +824,7 @@ export function SettingsView({
         {issuedRecoveryCodes.length > 0 && (
           <div className="p-4 rounded-md bg-emerald-950/30 border border-emerald-500/40 space-y-2">
             <div className="text-xs font-semibold text-emerald-300">
-              One-Time Account Recovery Codes (Save these securely — shown once)
+              One-Time Account Recovery Codes (Save securely — shown once)
             </div>
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 font-mono text-xs text-slate-100">
               {issuedRecoveryCodes.map((rc) => (
@@ -584,16 +837,14 @@ export function SettingsView({
         )}
       </section>
 
-      {/* Active Sessions & Revocation */}
+      {/* Active Sessions */}
       <section aria-label="Active Sessions" className="ops-surface rounded-lg overflow-hidden">
         <div className="px-6 py-4 border-b border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex items-center gap-2">
             <MonitorSmartphone className="w-4 h-4 text-cyan-400" aria-hidden="true" />
             <div>
               <h2 className="text-base font-semibold text-slate-100">Active Sessions &amp; Revocation</h2>
-              <p className="text-xs text-slate-400">
-                Server-tracked sessions support immediate revocation across devices.
-              </p>
+              <p className="text-xs text-slate-400">Server-tracked sessions support immediate revocation across devices.</p>
             </div>
           </div>
           <button
@@ -610,7 +861,6 @@ export function SettingsView({
               <tr className="border-b border-slate-800 bg-[#070B14] text-slate-400">
                 <th className="py-2.5 px-4 font-medium">Session ID</th>
                 <th className="py-2.5 px-4 font-medium">Method / AAL</th>
-                <th className="py-2.5 px-4 font-medium">Remember Cookie</th>
                 <th className="py-2.5 px-4 font-medium">Last Seen</th>
                 <th className="py-2.5 px-4 font-medium">Status</th>
                 <th className="py-2.5 px-4 font-medium text-right">Action</th>
@@ -619,9 +869,7 @@ export function SettingsView({
             <tbody className="divide-y divide-slate-800/80">
               {sessions.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="py-4 px-4 text-slate-400">
-                    No server session records found.
-                  </td>
+                  <td colSpan={5} className="py-4 px-4 text-slate-400">No active session records found.</td>
                 </tr>
               ) : (
                 sessions.slice(0, 8).map((ses) => {
@@ -635,9 +883,6 @@ export function SettingsView({
                       </td>
                       <td className="py-2.5 px-4 font-mono text-slate-300 uppercase">
                         {ses.auth_method} · {ses.aal}
-                      </td>
-                      <td className="py-2.5 px-4 text-slate-400">
-                        {ses.remember_me ? '14d Cookie' : 'Ephemeral'}
                       </td>
                       <td className="py-2.5 px-4 font-mono text-[11px] text-slate-400">
                         {new Date(ses.last_seen_at).toLocaleString()}
@@ -665,19 +910,12 @@ export function SettingsView({
         </div>
       </section>
 
-      {/* Organization RBAC & Members */}
+      {/* Organization RBAC */}
       <section aria-label="Organization RBAC" className="ops-surface rounded-lg p-6 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <Users className="w-4 h-4 text-cyan-400" aria-hidden="true" />
-            <div>
-              <h2 className="text-base font-semibold text-slate-100">
-                Organization Members &amp; Role-Based Access Control (RBAC)
-              </h2>
-              <p className="text-xs text-slate-400">
-                Roles (<code className="text-cyan-300">owner</code>, <code className="text-cyan-300">admin</code>, <code className="text-cyan-300">member</code>) are enforced on every server request.
-              </p>
-            </div>
+            <h2 className="text-base font-semibold text-slate-100">Organization Members &amp; Roles</h2>
           </div>
           <div className="font-mono text-xs text-cyan-300">
             Org: {owner?.organization_id ?? 'org_default'} · Role: {normalizedRole.toUpperCase()}
@@ -731,9 +969,7 @@ export function SettingsView({
               className="p-4 rounded-md bg-[#070B14] border border-slate-800 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 items-end"
             >
               <div>
-                <label htmlFor="invite-name" className="block text-[11px] text-slate-400 mb-1">
-                  Member Name
-                </label>
+                <label htmlFor="invite-name" className="block text-[11px] text-slate-400 mb-1">Member Name</label>
                 <input
                   id="invite-name"
                   type="text"
@@ -745,9 +981,7 @@ export function SettingsView({
                 />
               </div>
               <div>
-                <label htmlFor="invite-email" className="block text-[11px] text-slate-400 mb-1">
-                  Member Email
-                </label>
+                <label htmlFor="invite-email" className="block text-[11px] text-slate-400 mb-1">Member Email</label>
                 <input
                   id="invite-email"
                   type="email"
@@ -759,9 +993,7 @@ export function SettingsView({
                 />
               </div>
               <div>
-                <label htmlFor="invite-pw" className="block text-[11px] text-slate-400 mb-1">
-                  Initial Password (10+ strong)
-                </label>
+                <label htmlFor="invite-pw" className="block text-[11px] text-slate-400 mb-1">Initial Password</label>
                 <input
                   id="invite-pw"
                   type="password"
@@ -773,9 +1005,7 @@ export function SettingsView({
                 />
               </div>
               <div>
-                <label htmlFor="invite-role" className="block text-[11px] text-slate-400 mb-1">
-                  Assigned Role
-                </label>
+                <label htmlFor="invite-role" className="block text-[11px] text-slate-400 mb-1">Role</label>
                 <select
                   id="invite-role"
                   value={inviteRole}
@@ -783,8 +1013,8 @@ export function SettingsView({
                   className="w-full px-2.5 py-2 text-xs border border-slate-700 rounded bg-[#0A101F] text-slate-100 font-mono"
                 >
                   <option value="member">member (read-only)</option>
-                  <option value="admin">admin (policy &amp; agents)</option>
-                  {canUpdateRoles && <option value="owner">owner (full control)</option>}
+                  <option value="admin">admin</option>
+                  {canUpdateRoles && <option value="owner">owner</option>}
                 </select>
               </div>
               <button
@@ -798,257 +1028,121 @@ export function SettingsView({
           </div>
         ) : (
           <div className="p-3 rounded bg-[#070B14] border border-slate-800 text-xs text-slate-300">
-            Signed in as <span className="font-mono text-cyan-300">member</span> (read-only governance view). Member mutations are denied on the server (<code className="font-mono text-rose-300">403 FORBIDDEN</code>).
+            Signed in as <span className="font-mono text-cyan-300">member</span> (read-only governance access).
           </div>
         )}
       </section>
 
-      {/* Clean Enabled Workspace Sign-In Methods */}
-      {capabilities && (
-        <section aria-label="Workspace Sign-In Methods" className="ops-surface rounded-lg overflow-hidden">
-          <div className="px-6 py-4 border-b border-slate-800">
-            <h2 className="text-base font-semibold text-slate-100">
-              AgentVault Sign-In Methods
-            </h2>
-            <p className="text-xs text-slate-400 mt-0.5">
-              Supported ways members can sign in to this AgentVault workspace.
-            </p>
-          </div>
-          <div className="grid grid-cols-1 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-slate-800/80 text-xs">
-            <div className="p-4 space-y-1">
-              <div className="font-medium text-slate-100">Email &amp; Password</div>
-              <div className="text-slate-400">Standard sign-in with account lockout protection</div>
-            </div>
-            <div className="p-4 space-y-1">
-              <div className="font-medium text-slate-100">Email OTP</div>
-              <div className="text-slate-400">One-time verification code sent to your email by AgentVault</div>
-            </div>
-            <div className="p-4 space-y-1">
-              <div className="font-medium text-slate-100">Google Sign-In</div>
-              <div className="text-slate-400">Fast sign-in with your Google account</div>
-            </div>
-          </div>
-        </section>
-      )}
-
-      {/* System Health & Honest Supabase PostgreSQL Status */}
-      <section aria-label="Database and System Health" className="ops-surface rounded-lg p-6 space-y-4">
+      {/* AI, Persistence & Live Integration Probes */}
+      <section aria-label="AI and Persistence Status" className="ops-surface rounded-lg p-6 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
             <Database className="w-4 h-4 text-cyan-400" aria-hidden="true" />
             <div>
               <h2 className="text-base font-semibold text-slate-100">
-                Database Persistence &amp; Supabase Integration Status
+                AI Models, Supabase Persistence &amp; Integrations
               </h2>
               <p className="text-xs text-slate-400">
-                Reports actual runtime database state and target Supabase verification honestly—never hardcodes secrets in client code.
+                Reports real server-side Gemini, Supabase PostgreSQL, and auth delivery status.
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            disabled={checkingHealth}
-            onClick={() => void loadSystemHealth()}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-200 bg-[#0D1424] border border-slate-700 rounded-md hover:border-slate-500 whitespace-nowrap shrink-0"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${checkingHealth ? 'animate-spin' : ''}`} aria-hidden="true" />
-            <span>Re-verify Health</span>
-          </button>
+          <div className="flex flex-wrap gap-2 shrink-0">
+            <button
+              type="button"
+              disabled={checkingHealth}
+              onClick={() => void loadSystemHealth()}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-200 bg-[#0D1424] border border-slate-700 rounded-md hover:border-slate-500"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${checkingHealth ? 'animate-spin' : ''}`} aria-hidden="true" />
+              <span>Re-verify Health</span>
+            </button>
+            {canManageMembers && (
+              <button
+                type="button"
+                disabled={probingIntegrations}
+                onClick={() => void handleProbeIntegrations()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-blue-600 rounded-md hover:bg-blue-500 disabled:opacity-50"
+              >
+                <span>{probingIntegrations ? 'Probing...' : 'Verify Live Integrations'}</span>
+              </button>
+            )}
+          </div>
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
           <div className="bg-[#070B14] border border-slate-800 rounded-md p-4 space-y-2 min-w-0">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-slate-400">Active Runtime Persistence</span>
-              <StatusLabel value="ACTIVE" />
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-slate-400">Gemini Interactions Runtime</span>
+              <StatusLabel value={geminiStatus?.configured ? 'OPERATIONAL' : 'AI UNAVAILABLE'} />
             </div>
-            <div className="font-mono text-slate-100 break-words">
-              SQLite WAL Local ({healthReport?.runtime ?? 'node-express'})
+            <div className="font-mono text-cyan-300 break-words">
+              Planner: {geminiStatus?.planner_model ?? 'gemini-4-hydrogen'} · Reader: {geminiStatus?.reader_model ?? 'gemini-3.5-flash-lite'}
             </div>
-            <div className="font-mono text-[11px] text-slate-400 tabular-nums break-words">
-              Tools enabled: {healthReport?.enabled_tools_count ?? 8} · Rate limit:{' '}
-              {healthReport?.rate_limiting.owner_limit_per_min ?? 240}/min owner,{' '}
-              {healthReport?.rate_limiting.agent_limit_per_min ?? 60}/min agent
+            <div className="font-mono text-[11px] text-slate-400">
+              Fallback reader: {geminiStatus?.reader_fallback_model ?? 'gemini-3.1-flash-lite'} · Status: {geminiStatus?.label ?? 'Checking...'}
             </div>
-            <div className="font-mono text-[11px] text-emerald-400 break-words">
-              SHA-256 Audit Chain: {healthReport?.audit_chain.valid ? 'VERIFIED' : 'CHECK PENDING'} (
-              {healthReport?.audit_chain.hashes_recomputed ?? overview?.audit_chain.hashes_recomputed ?? 0} hashes)
+            <div className="font-mono text-[11px] text-emerald-400">
+              Audit Chain:{' '}
+              {healthReport
+                ? `${healthReport.audit_chain.valid ? 'VERIFIED' : 'INTEGRITY ALERT'} (${healthReport.audit_chain.hashes_recomputed} events)`
+                : 'Checking...'}
             </div>
           </div>
 
           <div className="bg-[#070B14] border border-slate-800 rounded-md p-4 space-y-2 min-w-0">
-            <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center justify-between gap-2">
               <span className="text-slate-400">Supabase PostgreSQL Target</span>
               {supabaseStatus && <StatusLabel value={supabaseStatus.supabase_status} />}
             </div>
             <div className="font-mono text-cyan-300 break-all">
-              {supabaseStatus?.project_url ?? 'https://ajesphfwjbhsmtyjuppv.supabase.co'}
+              {supabaseStatus?.project_url || 'Local SQLite fallback mode'}
             </div>
             <p className="text-slate-300 leading-relaxed break-words">
               {supabaseStatus?.detail ?? 'Checking server-side Supabase environment configuration...'}
             </p>
-            {supabaseStatus && supabaseStatus.missing_env_vars.length > 0 && (
-              <div className="font-mono text-[11px] text-amber-300 break-words">
-                Missing server env: {supabaseStatus.missing_env_vars.join(', ')}
-              </div>
-            )}
             <div className="font-mono text-[11px] text-slate-400 break-all">
-              Migrations: 0001_agentvault_schema_and_rls.sql, 0002_auth_rbac_mfa_rls.sql, 0004_private_judge_environment.sql
+              Latest Migration: 0006_sentinel_real_agent_and_demobank.sql
             </div>
           </div>
         </div>
+
+        {integrationProbes.length > 0 && (
+          <div className="overflow-x-auto border border-slate-800 rounded-md">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="border-b border-slate-800 bg-[#070B14] text-slate-400">
+                  <th className="py-2 px-3 font-medium">Provider</th>
+                  <th className="py-2 px-3 font-medium">Status</th>
+                  <th className="py-2 px-3 font-medium">Detail</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-800/80">
+                {integrationProbes.map((pr) => (
+                  <tr key={pr.provider}>
+                    <td className="py-2 px-3 font-mono text-slate-100">{pr.provider}</td>
+                    <td className="py-2 px-3">
+                      <StatusLabel value={pr.status} />
+                    </td>
+                    <td className="py-2 px-3 text-slate-300">{pr.detail}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
       </section>
 
-      {/* Exclusive Owner-Only Private Judge Environment (Hidden for all non-target users) */}
-      {privateJudge?.authorized && (
-        <section
-          aria-label="Private Judge Evaluation Environment"
-          className="ops-surface rounded-lg p-6 space-y-5 border border-cyan-500/35"
-        >
-          <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
-            <div className="space-y-1">
-              <div className="flex flex-wrap items-center gap-2">
-                <ShieldCheck className="w-4 h-4 text-cyan-400" aria-hidden="true" />
-                <h2 className="text-base font-semibold text-slate-100">
-                  Private Judge Evaluation Environment
-                </h2>
-                <span className="px-2 py-0.5 text-[10px] font-mono rounded bg-cyan-950/70 border border-cyan-500/40 text-cyan-300">
-                  SYNTHETIC DEMO DATA
-                </span>
-              </div>
-              <p className="text-xs text-slate-400">
-                Exclusively bound to authenticated owner{' '}
-                <span className="font-mono text-cyan-300">
-                  {privateJudge.inspection?.resolved_account?.email ?? owner?.email}
-                </span>{' '}
-                (workspace{' '}
-                <span className="font-mono text-slate-200">
-                  {privateJudge.inspection?.resolved_account?.auth_user_id ?? owner?.auth_user_id}
-                </span>
-                , org{' '}
-                <span className="font-mono text-slate-200">
-                  {privateJudge.inspection?.resolved_account?.organization_id ?? owner?.organization_id}
-                </span>
-                ). Non-target accounts never see or query these records.
-              </p>
-            </div>
-            <div className="flex flex-wrap items-center gap-2 shrink-0">
-              <button
-                type="button"
-                disabled={judgeBusy}
-                onClick={() => void handlePrivateJudgeAction('initialize')}
-                className="px-3 py-1.5 text-xs font-semibold text-white bg-blue-600 rounded-md hover:bg-blue-500 disabled:opacity-50 whitespace-nowrap"
-              >
-                {judgeBusy ? 'Working...' : 'Initialize / Verify Idempotency'}
-              </button>
-              <button
-                type="button"
-                disabled={judgeBusy}
-                onClick={() => void handlePrivateJudgeAction('reseed')}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-cyan-200 bg-[#0D1424] border border-cyan-500/40 rounded-md hover:border-cyan-400 disabled:opacity-50 whitespace-nowrap"
-              >
-                <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Force Reseed</span>
-              </button>
-              <button
-                type="button"
-                disabled={judgeBusy}
-                onClick={() => void handlePrivateJudgeAction('reset')}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-rose-200 bg-rose-950/50 border border-rose-500/40 rounded-md hover:bg-rose-900/50 disabled:opacity-50 whitespace-nowrap"
-              >
-                <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Selective Reset (Tagged Only)</span>
-              </button>
-            </div>
-          </div>
-
-          {privateJudge.run && (
-            <>
-              <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 text-xs">
-                <div className="bg-[#070B14] border border-slate-800 rounded p-3">
-                  <div className="text-slate-400">Registered Agents</div>
-                  <div className="font-mono text-sm font-semibold text-slate-100 mt-0.5 tabular-nums">
-                    {privateJudge.run.agents_created}
-                  </div>
-                </div>
-                <div className="bg-[#070B14] border border-slate-800 rounded p-3">
-                  <div className="text-slate-400">Executed Scenarios</div>
-                  <div className="font-mono text-sm font-semibold text-emerald-400 mt-0.5 tabular-nums">
-                    {privateJudge.run.executed_scenarios_count}
-                  </div>
-                </div>
-                <div className="bg-[#070B14] border border-slate-800 rounded p-3">
-                  <div className="text-slate-400">Seeded Fixtures</div>
-                  <div className="font-mono text-sm font-semibold text-amber-300 mt-0.5 tabular-nums">
-                    {privateJudge.run.seeded_fixtures_count}
-                  </div>
-                </div>
-                <div className="bg-[#070B14] border border-slate-800 rounded p-3">
-                  <div className="text-slate-400">Sentinel Runs</div>
-                  <div className="font-mono text-sm font-semibold text-cyan-300 mt-0.5 tabular-nums">
-                    {privateJudge.run.sentinel_investigations_count}
-                  </div>
-                </div>
-                <div className="bg-[#070B14] border border-slate-800 rounded p-3">
-                  <div className="text-slate-400">Tagged DB Records</div>
-                  <div className="font-mono text-sm font-semibold text-slate-100 mt-0.5 tabular-nums">
-                    {privateJudge.run.tracked_records_count}
-                  </div>
-                </div>
-              </div>
-
-              {privateJudge.run.scenarios.length > 0 && (
-                <div className="overflow-x-auto border border-slate-800 rounded-md max-h-72 overflow-y-auto">
-                  <table className="w-full text-left border-collapse text-xs">
-                    <thead>
-                      <tr className="border-b border-slate-800 bg-[#070B14] text-slate-400">
-                        <th className="py-2 px-3 font-medium">#</th>
-                        <th className="py-2 px-3 font-medium">Scenario</th>
-                        <th className="py-2 px-3 font-medium">Provenance</th>
-                        <th className="py-2 px-3 font-medium">Agent</th>
-                        <th className="py-2 px-3 font-medium">Decision / Reason</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-800/80">
-                      {privateJudge.run.scenarios.map((sc) => (
-                        <tr key={sc.scenario_code}>
-                          <td className="py-2 px-3 font-mono text-slate-400 tabular-nums">
-                            {sc.scenario_number}
-                          </td>
-                          <td className="py-2 px-3 text-slate-100">
-                            <div className="font-medium">{sc.title}</div>
-                            <div className="text-[11px] text-slate-400">{sc.detail}</div>
-                          </td>
-                          <td className="py-2 px-3 font-mono whitespace-nowrap">
-                            <StatusLabel value={sc.execution_mode === 'EXECUTED' ? 'EXECUTED' : 'SEEDED'} />
-                          </td>
-                          <td className="py-2 px-3 font-mono text-cyan-300">{sc.agent_name}</td>
-                          <td className="py-2 px-3 font-mono text-[11px] text-slate-300">
-                            <div>{sc.gateway_decision}</div>
-                            <div className="text-slate-400">{sc.reason_code}</div>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </>
-          )}
-        </section>
-      )}
-
-      {/* Isolated Demo Owner Switcher & Sandbox Reset */}
-      <section className="ops-surface rounded-lg p-6 space-y-4">
+      {/* Isolated Demo Switcher */}
+      <section aria-label="Demo Workspace Switcher" className="ops-surface rounded-lg p-6 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div>
-            <h2 className="text-base font-semibold text-slate-100">Isolated Demo Workspaces &amp; Sandbox Reset</h2>
+            <h2 className="text-base font-semibold text-slate-100">Demo Sandbox Switcher</h2>
             <p className="text-xs text-slate-400">
               Active principal:{' '}
               <span className="font-mono text-cyan-300">
                 {owner?.display_name} ({owner?.auth_user_id})
-              </span>{' '}
-              · {owner?.is_demo ? 'Isolated Demo Sandbox' : 'Registered Organization Workspace'}.
+              </span>
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -1061,7 +1155,7 @@ export function SettingsView({
                   : 'bg-[#0D1424] text-slate-200 border-slate-700 hover:border-slate-500'
               }`}
             >
-              Demo Tenant A (Alex Rivera)
+              Demo Tenant A (Alex)
             </button>
             <button
               type="button"
@@ -1072,7 +1166,7 @@ export function SettingsView({
                   : 'bg-[#0D1424] text-slate-200 border-slate-700 hover:border-slate-500'
               }`}
             >
-              Demo Tenant B (Blair Chen)
+              Demo Tenant B (Blair)
             </button>
             <button
               type="button"
@@ -1086,11 +1180,33 @@ export function SettingsView({
         </div>
       </section>
 
-      {/* Security Event Feed */}
+      {/* Sign-In Methods & Auth Events */}
+      {capabilities && (
+        <section aria-label="Sign-In Methods" className="ops-surface rounded-lg overflow-hidden">
+          <div className="px-6 py-4 border-b border-slate-800">
+            <h2 className="text-base font-semibold text-slate-100">Supported Sign-In Methods</h2>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-slate-800/80 text-xs">
+            <div className="p-4 space-y-1">
+              <div className="font-medium text-slate-100">Email &amp; Password</div>
+              <div className="text-slate-400">Standard sign-in with brute-force lockout</div>
+            </div>
+            <div className="p-4 space-y-1">
+              <div className="font-medium text-slate-100">Email OTP</div>
+              <div className="text-slate-400">One-time verification code delivered via email</div>
+            </div>
+            <div className="p-4 space-y-1">
+              <div className="font-medium text-slate-100">Google Sign-In</div>
+              <div className="text-slate-400">OAuth popup + same-tab fallback</div>
+            </div>
+          </div>
+        </section>
+      )}
+
       {securityEvents.length > 0 && (
         <section aria-label="Authentication Security Events" className="ops-surface rounded-lg overflow-hidden">
           <div className="px-6 py-4 border-b border-slate-800">
-            <h2 className="text-base font-semibold text-slate-100">Recent Authentication Security Events</h2>
+            <h2 className="text-base font-semibold text-slate-100">Recent Authentication Events</h2>
           </div>
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse text-xs">
@@ -1120,50 +1236,6 @@ export function SettingsView({
           </div>
         </section>
       )}
-
-      {/* External Connectors & Zero-Cost Guardrails */}
-      <section className="ops-surface rounded-lg overflow-hidden">
-        <div className="px-6 py-4 border-b border-slate-800">
-          <h2 className="text-base font-semibold text-slate-100">Provider Integrations &amp; Zero-Cost Guardrails</h2>
-        </div>
-        <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse text-xs">
-            <thead>
-              <tr className="border-b border-slate-800 bg-[#070B14] text-slate-400">
-                <th className="py-2.5 px-4 font-medium">Connector / Service</th>
-                <th className="py-2.5 px-4 font-medium">Role in AgentVault</th>
-                <th className="py-2.5 px-4 font-medium">Server Status / Quota</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-800/80">
-              <tr>
-                <td className="py-3 px-4 font-medium text-slate-100">Gemini Adapter (@google/genai)</td>
-                <td className="py-3 px-4 text-slate-400">Non-authoritative plan proposal &amp; audit summary (synthetic data only)</td>
-                <td className="py-3 px-4 font-mono text-slate-200">
-                  {integrations?.gemini_configured ? 'GEMINI_API_KEY configured server-side' : 'Deterministic fallback active (key unset)'}
-                </td>
-              </tr>
-              <tr>
-                <td className="py-3 px-4 font-medium text-slate-100">Olostep Connector</td>
-                <td className="py-3 px-4 text-slate-400">Optional bounded public_web_search / public_web_scrape (SSRF &amp; quota guarded)</td>
-                <td className="py-3 px-4 font-mono text-slate-200 tabular-nums">
-                  {integrations?.olostep_configured ? 'Configured' : 'Unconfigured (0 credits spent)'} · Quota {integrations?.olostep_quota?.used_today ?? 0}/{integrations?.olostep_quota?.daily_limit ?? 25} today
-                </td>
-              </tr>
-              <tr>
-                <td className="py-3 px-4 font-medium text-slate-100">Crustdata</td>
-                <td className="py-3 px-4 text-slate-400">B2B enrichment only (never used for agent identity or auth)</td>
-                <td className="py-3 px-4 font-mono text-slate-400">Deferred per Blueprint Stage 14</td>
-              </tr>
-              <tr>
-                <td className="py-3 px-4 font-medium text-slate-100">Bitsbee Ops</td>
-                <td className="py-3 px-4 text-slate-400">Optional external task relay (never replaces AgentVault approval store)</td>
-                <td className="py-3 px-4 font-mono text-slate-400">Deferred (internal testing)</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-      </section>
     </div>
   );
 }

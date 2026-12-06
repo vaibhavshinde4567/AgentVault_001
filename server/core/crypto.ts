@@ -1,12 +1,55 @@
 import crypto from 'node:crypto';
+import { getCleanEnv } from './env.ts';
 import type { AuthenticatedAgentClaims, AuthenticatedOwner } from './types.ts';
 
-// In-memory random fallback when AGENTVAULT_JWT_SECRET is unset in local preview.
+// In-memory random fallback only when both SESSION_SECRET and SUPABASE_SERVICE_ROLE_KEY are unset.
 const EPHEMERAL_DEV_SECRET = crypto.randomBytes(32).toString('hex');
 
-function getSigningSecret(): string {
-  const configured = process.env.AGENTVAULT_JWT_SECRET?.trim();
-  return configured && configured.length >= 16 ? configured : EPHEMERAL_DEV_SECRET;
+export function getSigningSecret(): string {
+  const configured = getCleanEnv('SESSION_SECRET');
+  if (configured.length >= 16) {
+    return configured;
+  }
+  const serviceRoleKey = getCleanEnv('SUPABASE_SERVICE_ROLE_KEY');
+  if (serviceRoleKey.length >= 16) {
+    const supabaseUrl = getCleanEnv('SUPABASE_URL') || 'local';
+    const derived = crypto.hkdfSync(
+      'sha256',
+      Buffer.from(serviceRoleKey, 'utf8'),
+      Buffer.from('agentvault-session', 'utf8'),
+      Buffer.from(supabaseUrl, 'utf8'),
+      32
+    );
+    return Buffer.from(derived).toString('hex');
+  }
+  return EPHEMERAL_DEV_SECRET;
+}
+
+export function getVaultMasterSecret(): string | null {
+  const configured = getCleanEnv('AGENTVAULT_VAULT_KEY');
+  if (configured.length >= 32) {
+    return configured;
+  }
+  if (process.env.NODE_ENV === 'production') {
+    return null;
+  }
+  return `dev-vault:${getSigningSecret()}`;
+}
+
+export function assertVaultMasterSecret(): {
+  masterSecret: string;
+  mode: 'configured' | 'dev_fallback';
+} {
+  const configured = getCleanEnv('AGENTVAULT_VAULT_KEY');
+  if (configured.length >= 32) {
+    return { masterSecret: configured, mode: 'configured' };
+  }
+  if (process.env.NODE_ENV === 'production') {
+    throw new Error(
+      'VAULT_KEY_MISSING_IN_PRODUCTION: AGENTVAULT_VAULT_KEY must be at least 32 characters when NODE_ENV=production.'
+    );
+  }
+  return { masterSecret: `dev-vault:${getSigningSecret()}`, mode: 'dev_fallback' };
 }
 
 export function generateId(prefix: string): string {
@@ -188,27 +231,102 @@ export function decryptSecret(encoded: string): string {
   return Buffer.concat([decipher.update(data), decipher.final()]).toString('utf8');
 }
 
+export function deriveVaultItemKey(
+  masterSecret: string,
+  itemId: string,
+  ownerId: string,
+  keyVersion = 1
+): Buffer {
+  const raw = crypto.hkdfSync(
+    'sha256',
+    Buffer.from(masterSecret, 'utf8'),
+    Buffer.from(`${ownerId}:kv${keyVersion}`, 'utf8'),
+    Buffer.from(`agentvault-vault:${itemId}:${ownerId}:v${keyVersion}`, 'utf8'),
+    32
+  );
+  return Buffer.from(raw);
+}
+
+export function encryptVaultField(
+  plaintext: string,
+  itemId: string,
+  ownerId: string,
+  keyVersion = 1
+): { ciphertext: string; nonce: string; tag: string; key_version: number } {
+  const { masterSecret } = assertVaultMasterSecret();
+  const key = deriveVaultItemKey(masterSecret, itemId, ownerId, keyVersion);
+  const nonce = crypto.randomBytes(12); // unique 96-bit nonce
+  const aad = Buffer.from(`${itemId}:${ownerId}`, 'utf8');
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, nonce);
+  cipher.setAAD(aad);
+  const encrypted = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return {
+    ciphertext: encrypted.toString('base64url'),
+    nonce: nonce.toString('base64url'),
+    tag: tag.toString('base64url'),
+    key_version: keyVersion,
+  };
+}
+
+export function decryptVaultField(
+  encrypted: { ciphertext: string; nonce: string; tag: string; key_version?: number },
+  itemId: string,
+  ownerId: string
+): string {
+  const { masterSecret } = assertVaultMasterSecret();
+  const keyVersion = encrypted.key_version ?? 1;
+  const key = deriveVaultItemKey(masterSecret, itemId, ownerId, keyVersion);
+  const nonce = Buffer.from(encrypted.nonce, 'base64url');
+  const tag = Buffer.from(encrypted.tag, 'base64url');
+  const data = Buffer.from(encrypted.ciphertext, 'base64url');
+  const aad = Buffer.from(`${itemId}:${ownerId}`, 'utf8');
+  const decipher = crypto.createDecipheriv('aes-256-gcm', key, nonce);
+  decipher.setAAD(aad);
+  decipher.setAuthTag(tag);
+  return Buffer.concat([decipher.update(data), decipher.final()]).toString('utf8');
+}
+
+export function computeLocalSecretHmac(plaintext: string): string {
+  const { masterSecret } = assertVaultMasterSecret();
+  return crypto
+    .createHmac('sha256', masterSecret)
+    .update(`vault-reuse:${plaintext}`)
+    .digest('hex');
+}
+
 export function hashOtpCode(code: string, salt?: string): string {
   const usedSalt = salt ?? crypto.randomBytes(12).toString('hex');
   const digest = crypto
-    .createHmac('sha256', getSigningSecret())
+    .createHash('sha256')
     .update(`${usedSalt}:${code.trim().toUpperCase()}`)
     .digest('hex');
-  return `${usedSalt}:${digest}`;
+  return `sha256:${usedSalt}:${digest}`;
 }
 
 export function verifyOtpCode(code: string, storedHash: string): boolean {
+  const normalized = code.trim().toUpperCase();
   const parts = storedHash.split(':');
-  if (parts.length !== 2) return false;
-  const [salt, expectedHex] = parts;
-  const computed = crypto
-    .createHmac('sha256', getSigningSecret())
-    .update(`${salt}:${code.trim().toUpperCase()}`)
-    .digest('hex');
-  const a = Buffer.from(computed, 'hex');
-  const b = Buffer.from(expectedHex, 'hex');
-  if (a.length !== b.length) return false;
-  return crypto.timingSafeEqual(a, b);
+  if (parts.length === 3 && parts[0] === 'sha256') {
+    const [, salt, expectedHex] = parts;
+    const computed = crypto.createHash('sha256').update(`${salt}:${normalized}`).digest('hex');
+    const a = Buffer.from(computed, 'hex');
+    const b = Buffer.from(expectedHex, 'hex');
+    if (a.length !== b.length) return false;
+    return crypto.timingSafeEqual(a, b);
+  }
+  if (parts.length === 2) {
+    const [salt, expectedHex] = parts;
+    const computed = crypto
+      .createHmac('sha256', getSigningSecret())
+      .update(`${salt}:${normalized}`)
+      .digest('hex');
+    const a = Buffer.from(computed, 'hex');
+    const b = Buffer.from(expectedHex, 'hex');
+    if (a.length !== b.length) return false;
+    return crypto.timingSafeEqual(a, b);
+  }
+  return false;
 }
 
 export interface PasswordPolicyResult {

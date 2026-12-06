@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { generateId, redactSecrets } from '../core/crypto.ts';
+import { syncRowToSupabaseBg } from '../db/supabaseStore.ts';
 
 export interface AppendAuditInput {
   request_id: string;
@@ -63,54 +64,96 @@ export function appendAuditEvent(db: DatabaseSync, input: AppendAuditInput): Aud
   const timestamp = new Date().toISOString();
   const safeSummary = String(redactSecrets(input.result_summary)).slice(0, 600);
 
-  const lastRow = db
-    .prepare('SELECT seq, event_hash FROM audit_events ORDER BY seq DESC LIMIT 1')
-    .get() as { seq: number; event_hash: string } | undefined;
+  let seq = 1;
+  let previous_hash = '0'.repeat(64);
+  let event_hash = '';
 
-  const seq = (lastRow?.seq ?? 0) + 1;
-  const previous_hash = lastRow?.event_hash ?? '0'.repeat(64);
+  db.exec('SAVEPOINT sp_audit');
+  try {
+    const lastRow = db
+      .prepare('SELECT seq, event_hash FROM audit_events ORDER BY seq DESC LIMIT 1')
+      .get() as { seq: number; event_hash: string } | undefined;
 
-  const event_hash = computeAuditEventHash({
-    event_id,
-    seq,
-    request_id: input.request_id,
-    owner_user_id: input.owner_user_id,
-    actor: input.actor,
-    tool: input.tool,
-    action: input.action,
-    resource: input.resource,
-    decision: input.decision,
-    reason_code: input.reason_code,
-    execution_status: input.execution_status,
-    timestamp,
-    previous_hash,
-  });
+    seq = (lastRow?.seq ?? 0) + 1;
+    previous_hash = lastRow?.event_hash ?? '0'.repeat(64);
 
-  db.prepare(
-    `INSERT INTO audit_events (
-      event_id, seq, request_id, owner_user_id, actor, parent_chain_json,
-      tool, action, resource, decision, reason_code, execution_status,
-      policy_version, channel, timestamp, result_summary, previous_hash, event_hash
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-  ).run(
-    event_id,
-    seq,
-    input.request_id,
-    input.owner_user_id,
-    input.actor,
-    JSON.stringify(input.parent_chain),
-    input.tool,
-    input.action,
-    input.resource,
-    input.decision,
-    input.reason_code,
-    input.execution_status,
-    input.policy_version,
-    input.channel,
-    timestamp,
-    safeSummary,
-    previous_hash,
-    event_hash
+    event_hash = computeAuditEventHash({
+      event_id,
+      seq,
+      request_id: input.request_id,
+      owner_user_id: input.owner_user_id,
+      actor: input.actor,
+      tool: input.tool,
+      action: input.action,
+      resource: input.resource,
+      decision: input.decision,
+      reason_code: input.reason_code,
+      execution_status: input.execution_status,
+      timestamp,
+      previous_hash,
+    });
+
+    db.prepare(
+      `INSERT INTO audit_events (
+        event_id, seq, request_id, owner_user_id, actor, parent_chain_json,
+        tool, action, resource, decision, reason_code, execution_status,
+        policy_version, channel, timestamp, result_summary, previous_hash, event_hash
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      event_id,
+      seq,
+      input.request_id,
+      input.owner_user_id,
+      input.actor,
+      JSON.stringify(input.parent_chain),
+      input.tool,
+      input.action,
+      input.resource,
+      input.decision,
+      input.reason_code,
+      input.execution_status,
+      input.policy_version,
+      input.channel,
+      timestamp,
+      safeSummary,
+      previous_hash,
+      event_hash
+    );
+
+    db.exec('RELEASE SAVEPOINT sp_audit');
+  } catch (err) {
+    try {
+      db.exec('ROLLBACK TO SAVEPOINT sp_audit');
+      db.exec('RELEASE SAVEPOINT sp_audit');
+    } catch {
+      // Ignore savepoint rollback failure
+    }
+    throw err;
+  }
+
+  syncRowToSupabaseBg(
+    'audit_events',
+    {
+      event_id,
+      seq,
+      request_id: input.request_id,
+      owner_user_id: input.owner_user_id,
+      actor: input.actor,
+      parent_chain_json: JSON.stringify(input.parent_chain),
+      tool: input.tool,
+      action: input.action,
+      resource: input.resource,
+      decision: input.decision,
+      reason_code: input.reason_code,
+      execution_status: input.execution_status,
+      policy_version: input.policy_version,
+      channel: input.channel,
+      timestamp,
+      result_summary: safeSummary,
+      previous_hash,
+      event_hash,
+    },
+    'event_id'
   );
 
   return {

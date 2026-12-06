@@ -3,6 +3,22 @@ import net from 'node:net';
 import type { ReasonCode, RiskClass } from '../core/types.ts';
 import { createDelegation } from '../services/delegationService.ts';
 import { addItemToTrustedCart, computeTrustedCartSummary } from '../services/transactionService.ts';
+import { executeVaultProxyUse } from '../services/vaultService.ts';
+
+export type DynamicToolAdapter = (ctx: {
+  db: DatabaseSync;
+  tool: ToolDefinitionMeta;
+  owner_user_id: string;
+  agent_id: string;
+  request_id: string;
+  args: Record<string, unknown>;
+}) => Promise<Record<string, unknown>>;
+
+const registeredExternalAdapters = new Map<string, DynamicToolAdapter>();
+
+export function registerToolAdapter(adapterName: string, handler: DynamicToolAdapter): void {
+  registeredExternalAdapters.set(adapterName, handler);
+}
 
 export interface ToolDefinitionMeta {
   name: string;
@@ -26,6 +42,7 @@ const TOOL_RESOURCE_ACTION_MAP: Record<string, { resource: string; action: strin
   agent_delegate: { resource: 'agent', action: 'delegate' },
   public_web_search: { resource: 'web', action: 'search' },
   public_web_scrape: { resource: 'web', action: 'scrape' },
+  vault_use_credential: { resource: 'vault', action: 'use' },
 };
 
 const DANGEROUS_PATTERNS = [
@@ -209,6 +226,10 @@ export function validateToolInput(
       if (prop.itemType === 'string' && val.some((item) => typeof item !== 'string')) {
         return { ok: false, reason_code: 'SCHEMA_VALIDATION_FAILED', message: `All items in '${key}' must be strings.` };
       }
+    } else if (prop.type === 'boolean') {
+      if (typeof val !== 'boolean') {
+        return { ok: false, reason_code: 'SCHEMA_VALIDATION_FAILED', message: `Parameter '${key}' must be a boolean.` };
+      }
     }
   }
 
@@ -216,6 +237,17 @@ export function validateToolInput(
     const ssrfCheck = validateSafeUrlForScrape(obj.url);
     if (!ssrfCheck.ok) {
       return { ok: false, reason_code: 'SSRF_BLOCKED', message: ssrfCheck.message };
+    }
+  }
+
+  if (tool.name === 'vault_use_credential' && typeof obj.target_domain === 'string') {
+    const rawHost = obj.target_domain.trim().toLowerCase().replace(/^https?:\/\//, '').split('/')[0].split(':')[0];
+    if (!rawHost || isPrivateOrBlockedHost(rawHost)) {
+      return {
+        ok: false,
+        reason_code: 'SSRF_BLOCKED',
+        message: `SSRF protection blocked private or metadata host '${obj.target_domain}'.`,
+      };
     }
   }
 
@@ -420,7 +452,27 @@ export async function executeRegisteredToolAdapter(
       }
     }
 
-    default:
+    case 'vault_proxy_use': {
+      return executeVaultProxyUse(db, owner_user_id, agent_id, {
+        vault_item_id: String(args.vault_item_id),
+        purpose: String(args.purpose),
+        target_domain: String(args.target_domain),
+      });
+    }
+
+    default: {
+      const extAdapter = registeredExternalAdapters.get(tool.adapter_name);
+      if (extAdapter) {
+        return extAdapter({
+          db,
+          tool,
+          owner_user_id,
+          agent_id,
+          request_id: ctx.request_id,
+          args,
+        });
+      }
       throw new Error(`UNKNOWN_TOOL:${tool.adapter_name}`);
+    }
   }
 }

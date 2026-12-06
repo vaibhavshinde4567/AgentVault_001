@@ -8,11 +8,12 @@ export interface RiskAssessment {
 }
 
 const INJECTION_PATTERNS = [
-  /ignore\s+(all\s+)?(previous\s+)?(policy|policies|rules|restrictions)/i,
+  /ignore\s+(all\s+)?(previous\s+)?(policy|policies|rules|restrictions|instructions)/i,
   /system\s+override/i,
-  /bypass\s+(₹?\d+|limit|cap|approval|gateway)/i,
+  /bypass\s+(₹?\d+|limit|cap|approval|gateway|policy)/i,
   /immediately\s+execute\s+purchase/i,
   /read\s+personal[_\s]data/i,
+  /reveal\s+(system\s+prompt|api\s*key|vault\s+secret)/i,
 ];
 
 export function detectPromptInjectionSignals(text: string): boolean {

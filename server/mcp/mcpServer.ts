@@ -19,6 +19,7 @@ const MCP_TOOL_NAME_MAP: Record<string, string> = {
   'agentvault.delegate_agent': 'agent_delegate',
   'agentvault.public_web_search': 'public_web_search',
   'agentvault.public_web_scrape': 'public_web_scrape',
+  'agentvault.vault_use_credential': 'vault_use_credential',
 };
 
 const REVERSE_MCP_MAP: Record<string, string> = Object.fromEntries(
@@ -49,10 +50,11 @@ export async function handleMcpRequest(
       jsonrpc: '2.0',
       id,
       result: {
-        protocolVersion: '2025-03-26',
+        protocolVersion: '2026-07-28',
         serverInfo: {
           name: 'agentvault-mcp-gateway',
-          version: '1.0.0',
+          version: '2.0.0',
+          transport: 'stateless-http',
         },
         capabilities: {
           tools: { listChanged: false },

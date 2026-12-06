@@ -1,7 +1,9 @@
+import crypto from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import {
   generateAgentApiKey,
   generateId,
+  hashOtpCode,
   hashPassword,
   signAgentToken,
   signOwnerToken,
@@ -77,7 +79,7 @@ export function authenticateOwnerByPassword(
 export function issueDemoOwnerSession(
   db: DatabaseSync,
   userId: string
-): { owner: AuthenticatedOwner; access_token: string } | null {
+): { owner: AuthenticatedOwner; access_token: string; refresh_cookie_token: string; expires_in: number } | null {
   if (userId !== 'usr_alex' && userId !== 'usr_blair') return null;
   const row = db
     .prepare(
@@ -87,17 +89,20 @@ export function issueDemoOwnerSession(
   if (!row) return null;
 
   const sessionId = generateId('ses');
+  const ttlSeconds = 12 * 3600;
   const now = new Date();
-  const expiresAt = new Date(now.getTime() + 12 * 3600 * 1000).toISOString();
+  const expiresAt = new Date(now.getTime() + ttlSeconds * 1000).toISOString();
   const orgId = String(row.organization_id ?? `org_demo_${userId}`);
   const role = String(row.role ?? 'owner');
+  const rawRefresh = `avrt_${crypto.randomBytes(24).toString('base64url')}`;
+  const refreshHash = hashOtpCode(rawRefresh);
 
   db.prepare(
     `INSERT INTO auth_sessions (
-      session_id, user_id, organization_id, role, auth_method, aal, mfa_verified, remember_me,
+      session_id, user_id, organization_id, role, auth_method, aal, mfa_verified, remember_me, refresh_token_hash,
       created_at, expires_at, last_seen_at, revoked_at
-    ) VALUES (?, ?, ?, ?, 'demo', 'aal1', 0, 0, ?, ?, ?, NULL)`
-  ).run(sessionId, userId, orgId, role, now.toISOString(), expiresAt, now.toISOString());
+    ) VALUES (?, ?, ?, ?, 'demo', 'aal1', 0, 1, ?, ?, ?, ?, NULL)`
+  ).run(sessionId, userId, orgId, role, refreshHash, now.toISOString(), expiresAt, now.toISOString());
 
   const owner: AuthenticatedOwner = {
     auth_user_id: String(row.auth_user_id),
@@ -115,7 +120,12 @@ export function issueDemoOwnerSession(
     is_demo: true,
     auth_provider: 'demo',
   };
-  return { owner, access_token: signOwnerToken(owner) };
+  return {
+    owner,
+    access_token: signOwnerToken(owner, ttlSeconds),
+    refresh_cookie_token: `${sessionId}.${rawRefresh}`,
+    expires_in: ttlSeconds,
+  };
 }
 
 export function registerOwnerUser(

@@ -29,7 +29,7 @@
 
 ## Runtime Architecture & Database Parity
 - **Live Preview & Node.js Runtime (`server.ts` + `src/` + `server/`)**: Runs on Express + Vite + TypeScript + `node:sqlite` (`data/agentvault.db` in WAL mode) on port 3000 so the full-stack gateway, MCP server, Live Security Lab, cryptographic audit verifier, and 9-view midnight-ops console run deterministically out of the box.
-- **Supabase PostgreSQL Migration & RLS (`supabase/migrations/0001_agentvault_schema_and_rls.sql`)**: Non-destructive PostgreSQL schema with `ENABLE ROW LEVEL SECURITY`, `auth.uid()::text = owner_user_id` isolation policies, and append-only `audit_events` trigger targeting `https://ajesphfwjbhsmtyjuppv.supabase.co` (verified by `server/db/supabaseStatus.ts` when server credentials are provided; see `docs/DATABASE_SETUP.md`).
+- **Supabase PostgreSQL Migration & RLS (`supabase/migrations/0001_agentvault_schema_and_rls.sql`)**: Non-destructive PostgreSQL schema with `ENABLE ROW LEVEL SECURITY`, `auth.uid()::text = owner_user_id` isolation policies, and append-only `audit_events` trigger for any user-supplied Supabase project (`SUPABASE_URL`, verified by `server/db/supabaseStatus.ts` when configured; see `docs/DATABASE_SETUP.md`).
 - **Python FastAPI Reference Backend (`services/api/`)**: Preserves the complete FastAPI + Pydantic + SQLAlchemy + Alembic + MCP Python SDK modular structure specified in Blueprint Section 12 for PostgreSQL/Supabase/Render deployment.
 
 ## Core Service Modules

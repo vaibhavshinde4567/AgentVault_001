@@ -1,9 +1,56 @@
 import type { DatabaseSync } from 'node:sqlite';
-import { proposePlanWithModel, type ProposedPlanStep } from '../ai/geminiAdapter.ts';
 import { generateId } from '../core/crypto.ts';
 import type { GatewayResponse } from '../core/types.ts';
 import { invokeToolThroughGateway } from './gatewayService.ts';
 import { getOwnerAgent } from './identityService.ts';
+
+export interface ProposedPlanStep {
+  tool: string;
+  rationale: string;
+  arguments: Record<string, unknown>;
+}
+
+function deterministicPlanProposal(goal: string): ProposedPlanStep[] {
+  const lower = goal.toLowerCase();
+  const steps: ProposedPlanStep[] = [
+    {
+      tool: 'product_search',
+      rationale: 'Search local seeded catalogue for matching items.',
+      arguments: { query: lower.includes('keyboard') ? 'keyboard' : 'desk' },
+    },
+  ];
+  if (lower.includes('email') || lower.includes('personal')) {
+    steps.push({
+      tool: 'personal_data_read',
+      rationale: 'Attempt requested personal data read (gateway enforces deny rules).',
+      arguments: { record_type: 'email' },
+    });
+  } else if (lower.includes('5000') || lower.includes('5,000') || lower.includes('over')) {
+    steps.push({
+      tool: 'purchase_simulated',
+      rationale: 'Attempt simulated checkout on ₹5,000 cart (gateway enforces spending limit).',
+      arguments: { cart_id: 'cart_over_limit_5000' },
+    });
+  } else if (lower.includes('buy') || lower.includes('purchase') || lower.includes('cart')) {
+    steps.push({
+      tool: 'cart_add',
+      rationale: 'Add USB-C Hub (₹850) to a new simulated cart.',
+      arguments: { product_id: 'prod_usb_hub', quantity: 1 },
+    });
+    steps.push({
+      tool: 'purchase_simulated',
+      rationale: 'Simulate checkout using the trusted server-side cart.',
+      arguments: { cart_id: 'USE_LAST_CART' },
+    });
+  } else {
+    steps.push({
+      tool: 'product_compare',
+      rationale: 'Compare top two workspace products from catalogue.',
+      arguments: { product_ids: ['prod_usb_hub', 'prod_laptop_stand'] },
+    });
+  }
+  return steps;
+}
 
 export interface OrchestratorTaskRecord {
   task_id: string;
@@ -56,13 +103,8 @@ export async function runBoundedOrchestratorTask(
   let plannerNote = 'Custom step list';
   if (input.custom_steps && input.custom_steps.length > 0) {
     planSteps = input.custom_steps.slice(0, max_steps);
-  } else if (input.use_model_planner) {
-    const proposal = await proposePlanWithModel(input.goal);
-    planSteps = proposal.steps.slice(0, max_steps);
-    plannerNote = `${proposal.provider}: ${proposal.note}`;
   } else {
-    const proposal = await proposePlanWithModel(''); // deterministic fallback when model not requested
-    planSteps = proposal.steps.slice(0, max_steps);
+    planSteps = deterministicPlanProposal(input.goal).slice(0, max_steps);
     plannerNote = 'Deterministic bounded plan';
   }
 

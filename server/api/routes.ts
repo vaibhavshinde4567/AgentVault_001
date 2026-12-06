@@ -1,14 +1,58 @@
 import express, { type NextFunction, type Request, type Response } from 'express';
+import crypto from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
-import { getGeminiProviderStatus, summarizeAuditWithModel } from '../ai/geminiAdapter.ts';
-import { signAgentToken } from '../core/crypto.ts';
+import { getGeminiRuntimeStatus } from '../ai/modelConfig.ts';
+import { runIsolatedReader } from '../ai/interactionsClient.ts';
+import {
+  listPatrolBriefings,
+  getPatrolSettings,
+  updatePatrolSettings,
+  runDailyPatrolForUser,
+  runScheduledPatrolSweep,
+} from '../ai/patrolService.ts';
+import {
+  containsOrLeaksSecret,
+  getDailyModelBudgetStatus,
+  isKillSwitchActive,
+  setGlobalKillSwitch,
+} from '../ai/safetyRules.ts';
+import {
+  getSentinelRunSync,
+  getSentinelRunWithSteps,
+  listSentinelRuns,
+  resumeSentinelRunAfterApproval,
+  startSentinelRun,
+  stopSentinelRun,
+  subscribeSentinelRunEvents,
+} from '../ai/sentinelEngine.ts';
+import {
+  appendMemoryEventAudit,
+  collectOwnerSecretsForScrubbing,
+  SENTINEL_ASK_TOOLS,
+  SENTINEL_AUTO_TOOLS,
+  SENTINEL_TOOL_SPECS,
+  simulatePolicyWhatIf,
+} from '../ai/sentinelToolsV2.ts';
+import { runLiveShopBot } from '../ai/shopBot.ts';
+import { generateId, signAgentToken } from '../core/crypto.ts';
+import { getCleanEnv, getEffectiveAppUrl } from '../core/env.ts';
+import type { AuthenticatedOwner, PolicyEffect, UserRole } from '../core/types.ts';
 import { resetSyntheticDemoState } from '../db/database.ts';
 import { checkSupabaseIntegrationStatus } from '../db/supabaseStatus.ts';
-import type { AuthenticatedOwner, PolicyEffect, UserRole } from '../core/types.ts';
+import {
+  deleteSupabaseRows,
+  hydrateOwnerWorkspaceFromSupabase,
+  isSupabaseStoreConfigured,
+  syncRowToSupabaseBg,
+  syncSessionToSupabase,
+} from '../db/supabaseStore.ts';
 import { handleMcpRequest, type McpJsonRpcRequest } from '../mcp/mcpServer.ts';
+import { appendAuditEvent, queryAuditEvents, verifyAuditHashChain } from '../services/auditService.ts';
 import {
   beginTotpEnrollment,
-  completePasswordResetWithSupabaseToken,
+  buildOAuthProviderUrl,
+  completeOAuthHandshakeRecord,
+  completePasswordReset,
   confirmTotpEnrollment,
   createOrInviteOrgMember,
   disableTotpMfa,
@@ -17,7 +61,9 @@ import {
   dispatchPhoneOtp,
   exchangeDirectGoogleCode,
   finalizeSupabaseAccessTokenLogin,
+  getOAuthHandshakeStatus,
   hasRequiredRole,
+  listDevMailboxMessages,
   listOrganizationMembers,
   listOwnerSessions,
   listUserSecurityEvents,
@@ -25,6 +71,7 @@ import {
   normalizeRole,
   recoverAccountWithRecoveryCode,
   refreshOwnerSessionFromCookie,
+  refreshOwnerSessionFromCookieAsync,
   registerAccount,
   revokeAllOwnerSessions,
   revokeOwnerSession,
@@ -33,16 +80,16 @@ import {
   verifyEmailOtp,
   verifyMfaChallenge,
   verifyOwnerSessionToken,
+  verifyOwnerSessionTokenAsync,
   verifyPhoneOtp,
-  buildOAuthProviderUrl,
 } from '../services/authService.ts';
-import { queryAuditEvents, verifyAuditHashChain } from '../services/auditService.ts';
 import {
   createDelegation,
   getAgentEffectiveScope,
   listOwnerDelegations,
   revokeAgentCascade,
 } from '../services/delegationService.ts';
+import { getDemoBankStatus, loginDemoBank, seedDemoBankCredential } from '../services/demoBankService.ts';
 import { executeApprovedRequest, invokeToolThroughGateway } from '../services/gatewayService.ts';
 import {
   exchangeAgentApiKeyForToken,
@@ -54,56 +101,79 @@ import {
   transitionAgentStatus,
   verifyAgentCredentialOrToken,
 } from '../services/identityService.ts';
+import { runLiveIntegrationsVerification } from '../services/integrationVerificationService.ts';
 import { acknowledgeAlert, listMonitoringAlerts } from '../services/monitoringService.ts';
+import {
+  buildActivityTimeline,
+  buildIncidentCards,
+  buildPlatformStatusReport,
+  computeAgentHealthStatus,
+} from '../services/monitoringUxService.ts';
 import {
   cancelOrchestratorTask,
   listOrchestratorTasks,
   runBoundedOrchestratorTask,
 } from '../services/orchestratorService.ts';
 import {
+  confirmAndSavePlainRule,
+  listOwnerPlainRules,
+  previewPlainRuleCompilation,
+} from '../services/plainRuleCompiler.ts';
+import {
   createNewPolicyVersion,
   evaluateRulesDeterministic,
   getActivePolicyForAgent,
   listOwnerPolicies,
 } from '../services/policyService.ts';
+import {
+  syncAndListAgentReceipts,
+  triggerOwnerPanicButton,
+  undoAgentReceipt,
+} from '../services/receiptService.ts';
+import { applyCheckupFix, runSecurityCheckup } from '../services/securityCheckupService.ts';
 import { runSecurityLabScenario, type LabScenarioId } from '../services/securityLabService.ts';
 import {
-  DEMO_SCENARIO_CATALOG,
-  formatInvestigationMarkdown,
-  getSentinelInvestigationById,
-  listSentinelInvestigations,
-  replaySentinelInvestigation,
-  requestSentinelCancellation,
-  runSentinelInvestigation,
-  type DemoScenarioId,
-} from '../services/sentinelService.ts';
-import { SENTINEL_TOOLS_CATALOG, simulatePolicyWhatIf } from '../services/sentinelTools.ts';
-import { getAuthCapabilities, createSupabaseAnonClient } from '../services/supabaseAuthService.ts';
+  createSupabaseAnonClient,
+  getAuthCapabilities,
+  isDevMailboxEnabled,
+  resolveGoogleOAuthMode,
+} from '../services/supabaseAuthService.ts';
 import { runCoreTestMatrixSuite } from '../services/testMatrixRunner.ts';
 import {
   decideApproval,
   getAgentSpendTotals,
+  getApprovalById,
   listOwnerApprovals,
   listOwnerCarts,
   listSpendLedger,
 } from '../services/transactionService.ts';
 import {
-  processAssistantChat,
-  resolveAssistantConfirmation,
-  runPublicAssistantHelp,
-} from '../services/assistantService.ts';
-import { generateAgentSecurityReportPdf } from '../services/pdfReportService.ts';
-import {
-  getLatestPrivateJudgeRun,
-  initializePrivateJudgeEnvironment,
-  inspectPrivateJudgeEnvironment,
-  isAuthorizedPrivateJudgeOwner,
-  maybeAutoInitializePrivateJudge,
-  resetPrivateJudgeEnvironment,
-} from '../services/privateJudgeService.ts';
-import { generateId } from '../core/crypto.ts';
-import { appendAuditEvent } from '../services/auditService.ts';
+  createVaultItem,
+  deleteVaultItem,
+  getVaultItemHistory,
+  hasRecentStepUpAuth,
+  listVaultItems,
+  listVaultReminders,
+  revealVaultItemSecret,
+  seedDemoVaultDataIfEmpty,
+  updateVaultItem,
+  verifyAndMarkSessionReauth,
+  type VaultCategory,
+} from '../services/vaultService.ts';
 import { listRegisteredTools } from '../tools/toolRegistry.ts';
+
+function rejectUnexpectedKeys(body: unknown, allowedKeys: string[]): string | null {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return 'Request body must be a JSON object.';
+  }
+  const allowed = new Set(allowedKeys);
+  for (const key of Object.keys(body as Record<string, unknown>)) {
+    if (!allowed.has(key)) {
+      return `Unexpected property '${key}' rejected.`;
+    }
+  }
+  return null;
+}
 
 interface AuthedRequest extends Request {
   owner?: AuthenticatedOwner;
@@ -153,25 +223,45 @@ function parseCookies(headerValue: string | undefined): Record<string, string> {
   return out;
 }
 
-function emitSessionCookie(res: Response, cookieToken: string | null, maxAgeSeconds: number): void {
+function getRequestProto(req?: Request): string {
+  if (!req) return 'http';
+  const raw = req.get('x-forwarded-proto') || req.protocol || 'http';
+  return raw.split(',')[0].trim().toLowerCase() || 'http';
+}
+
+function shouldUsePartitionedNoneCookie(req?: Request): boolean {
+  if (!req) return true;
+  const host = ((req.headers['x-forwarded-host'] as string) || req.get('host') || '').toLowerCase();
+  const isHttps = req.secure || getRequestProto(req) === 'https';
+  return isHttps || host === 'localhost' || host.startsWith('localhost:');
+}
+
+function emitSessionCookie(
+  res: Response,
+  cookieToken: string | null,
+  maxAgeSeconds: number,
+  req?: Request
+): void {
   if (!cookieToken) return;
   const parts = [
     `av_session=${encodeURIComponent(cookieToken)}`,
     'Path=/',
     `Max-Age=${maxAgeSeconds}`,
     'HttpOnly',
-    'Secure',
-    'SameSite=None',
-    'Partitioned',
   ];
+  if (shouldUsePartitionedNoneCookie(req)) {
+    parts.push('Secure', 'SameSite=None', 'Partitioned');
+  } else {
+    parts.push('SameSite=Lax');
+  }
   res.setHeader('Set-Cookie', parts.join('; '));
 }
 
-function clearSessionCookie(res: Response): void {
-  res.setHeader(
-    'Set-Cookie',
-    'av_session=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=None; Partitioned'
-  );
+function clearSessionCookie(res: Response, req?: Request): void {
+  const suffix = shouldUsePartitionedNoneCookie(req)
+    ? 'HttpOnly; Secure; SameSite=None; Partitioned'
+    : 'HttpOnly; SameSite=Lax';
+  res.setHeader('Set-Cookie', `av_session=; Path=/; Max-Age=0; ${suffix}`);
 }
 
 function resolveWorkspaceOwnerId(db: DatabaseSync, owner: AuthenticatedOwner): string {
@@ -187,27 +277,37 @@ function resolveWorkspaceOwnerId(db: DatabaseSync, owner: AuthenticatedOwner): s
   return org.owner_user_id;
 }
 
+const hydratedWorkspaces = new Set<string>();
+
 export function createApiRouter(db: DatabaseSync): express.Router {
   const router = express.Router();
 
-  const requireOwner = (req: AuthedRequest, res: Response, next: NextFunction) => {
-    const auth = req.headers.authorization;
-    if (!auth || !auth.startsWith('Bearer ')) {
-      res.status(401).json({ error: 'UNAUTHORIZED', message: 'Missing Bearer owner token.' });
-      return;
+  const requireOwner = async (req: AuthedRequest, res: Response, next: NextFunction) => {
+    try {
+      const auth = req.headers.authorization;
+      if (!auth || !auth.startsWith('Bearer ')) {
+        res.status(401).json({ error: 'UNAUTHORIZED', message: 'Missing Bearer owner token.' });
+        return;
+      }
+      const owner = await verifyOwnerSessionTokenAsync(db, auth.slice(7).trim());
+      if (!owner) {
+        res.status(401).json({ error: 'UNAUTHORIZED', message: 'Invalid, expired, or revoked session token.' });
+        return;
+      }
+      if (!checkRateLimit(`owner:${owner.auth_user_id}`, 240, 60_000)) {
+        res.status(429).json({ error: 'RATE_LIMIT_EXCEEDED', message: 'Owner rate limit exceeded.' });
+        return;
+      }
+      req.owner = owner;
+      req.workspaceOwnerId = resolveWorkspaceOwnerId(db, owner);
+      if (!owner.is_demo && isSupabaseStoreConfigured() && !hydratedWorkspaces.has(req.workspaceOwnerId)) {
+        hydratedWorkspaces.add(req.workspaceOwnerId);
+        await hydrateOwnerWorkspaceFromSupabase(db, req.workspaceOwnerId);
+      }
+      next();
+    } catch (err) {
+      next(err);
     }
-    const owner = verifyOwnerSessionToken(db, auth.slice(7).trim());
-    if (!owner) {
-      res.status(401).json({ error: 'UNAUTHORIZED', message: 'Invalid, expired, or revoked session token.' });
-      return;
-    }
-    if (!checkRateLimit(`owner:${owner.auth_user_id}`, 240, 60_000)) {
-      res.status(429).json({ error: 'RATE_LIMIT_EXCEEDED', message: 'Owner rate limit exceeded.' });
-      return;
-    }
-    req.owner = owner;
-    req.workspaceOwnerId = resolveWorkspaceOwnerId(db, owner);
-    next();
   };
 
   const requireRoles = (...allowedRoles: UserRole[]) => {
@@ -243,14 +343,21 @@ export function createApiRouter(db: DatabaseSync): express.Router {
   };
 
   // ── Health ────────────────────────────────────────────────────────────────
-  router.get('/health', (_req, res) => {
+  router.get(['/health', '/api/health'], async (_req, res) => {
     try {
       const row = db.prepare('SELECT 1 as ok').get() as { ok: number };
+      const [supabase, gemini] = await Promise.all([
+        checkSupabaseIntegrationStatus(),
+        Promise.resolve(getGeminiRuntimeStatus()),
+      ]);
       res.json({
         status: row.ok === 1 ? 'ok' : 'degraded',
         service: 'agentvault-gateway',
-        runtime: 'node-express-sqlite',
+        runtime: 'node-express-sqlite-supabase',
         database: 'connected',
+        supabase_status: supabase.supabase_status,
+        gemini,
+        kill_switch: isKillSwitchActive(db),
         timestamp: new Date().toISOString(),
       });
     } catch {
@@ -260,7 +367,7 @@ export function createApiRouter(db: DatabaseSync): express.Router {
 
   // ── Auth Capabilities & Multi-Method Authentication ───────────────────────
   router.get('/v1/auth/capabilities', async (req, res) => {
-    const proto = (req.headers['x-forwarded-proto'] as string) || req.protocol || 'http';
+    const proto = getRequestProto(req);
     const host = (req.headers['x-forwarded-host'] as string) || req.get('host');
     const origin = host ? `${proto}://${host}` : undefined;
     const report = await getAuthCapabilities(origin);
@@ -274,7 +381,12 @@ export function createApiRouter(db: DatabaseSync): express.Router {
       res.status(404).json({ error: 'NOT_FOUND', message: 'Demo workspace user not found.' });
       return;
     }
-    res.json(session);
+    emitSessionCookie(res, session.refresh_cookie_token, session.expires_in, req);
+    res.json({
+      owner: session.owner,
+      access_token: session.access_token,
+      expires_in: session.expires_in,
+    });
   });
 
   router.post('/v1/auth/login', async (req, res) => {
@@ -308,10 +420,9 @@ export function createApiRouter(db: DatabaseSync): express.Router {
       });
       return;
     }
-    if (rememberMe && authRes.refresh_cookie_token) {
-      emitSessionCookie(res, authRes.refresh_cookie_token, authRes.expires_in);
+    if (authRes.refresh_cookie_token) {
+      emitSessionCookie(res, authRes.refresh_cookie_token, authRes.expires_in, req);
     }
-    await maybeAutoInitializePrivateJudge(db, authRes.owner);
     res.json({
       owner: authRes.owner,
       access_token: authRes.access_token,
@@ -352,10 +463,9 @@ export function createApiRouter(db: DatabaseSync): express.Router {
       res.status(reg.status).json({ error: reg.error, message: reg.message });
       return;
     }
-    if (rememberMe && reg.refresh_cookie_token) {
-      emitSessionCookie(res, reg.refresh_cookie_token, reg.expires_in);
+    if (reg.refresh_cookie_token) {
+      emitSessionCookie(res, reg.refresh_cookie_token, reg.expires_in, req);
     }
-    await maybeAutoInitializePrivateJudge(db, reg.owner);
     res.status(201).json({
       owner: reg.owner,
       access_token: reg.access_token,
@@ -380,13 +490,12 @@ export function createApiRouter(db: DatabaseSync): express.Router {
       res.json({ restored: false, owner: null, access_token: null });
       return;
     }
-    const refreshed = refreshOwnerSessionFromCookie(db, rawCookie);
+    const refreshed = await refreshOwnerSessionFromCookieAsync(db, rawCookie);
     if (!refreshed) {
-      clearSessionCookie(res);
+      clearSessionCookie(res, req);
       res.json({ restored: false, owner: null, access_token: null });
       return;
     }
-    await maybeAutoInitializePrivateJudge(db, refreshed.owner);
     res.json({ restored: true, ...refreshed });
   });
 
@@ -398,7 +507,14 @@ export function createApiRouter(db: DatabaseSync): express.Router {
         revokeOwnerSession(db, owner.auth_user_id, owner.session_id);
       }
     }
-    clearSessionCookie(res);
+    const cookies = parseCookies(req.headers.cookie);
+    if (cookies.av_session) {
+      const refreshed = refreshOwnerSessionFromCookie(db, cookies.av_session);
+      if (refreshed?.owner.session_id) {
+        revokeOwnerSession(db, refreshed.owner.auth_user_id, refreshed.owner.session_id);
+      }
+    }
+    clearSessionCookie(res, req);
     res.json({ logged_out: true });
   });
 
@@ -446,7 +562,7 @@ export function createApiRouter(db: DatabaseSync): express.Router {
       keepCurrent ? req.owner!.session_id : undefined
     );
     if (!keepCurrent) {
-      clearSessionCookie(res);
+      clearSessionCookie(res, req);
     }
     res.json({ revoked_count: count });
   });
@@ -487,10 +603,9 @@ export function createApiRouter(db: DatabaseSync): express.Router {
       res.status(out.status).json(out);
       return;
     }
-    if (rememberMe && out.refresh_cookie_token) {
-      emitSessionCookie(res, out.refresh_cookie_token, out.expires_in);
+    if (out.refresh_cookie_token) {
+      emitSessionCookie(res, out.refresh_cookie_token, out.expires_in, req);
     }
-    await maybeAutoInitializePrivateJudge(db, out.owner);
     res.json({
       owner: out.owner,
       access_token: out.access_token,
@@ -536,8 +651,8 @@ export function createApiRouter(db: DatabaseSync): express.Router {
       res.status(out.status).json(out);
       return;
     }
-    if (rememberMe && out.refresh_cookie_token) {
-      emitSessionCookie(res, out.refresh_cookie_token, out.expires_in);
+    if (out.refresh_cookie_token) {
+      emitSessionCookie(res, out.refresh_cookie_token, out.expires_in, req);
     }
     res.json({
       owner: out.owner,
@@ -548,17 +663,23 @@ export function createApiRouter(db: DatabaseSync): express.Router {
     });
   });
 
-  // Google & GitHub OAuth (Popup-based for iframe compatibility)
+  // Google & GitHub OAuth (Popup-based for iframe & COOP compatibility)
   router.get('/v1/auth/oauth/url', async (req, res) => {
     const provider = String(req.query.provider ?? '').toLowerCase();
     if (provider !== 'google' && provider !== 'github') {
       res.status(400).json({ error: 'INVALID_PROVIDER', message: 'Provider must be google or github.' });
       return;
     }
-    const proto = (req.headers['x-forwarded-proto'] as string) || req.protocol || 'http';
+    const proto = getRequestProto(req);
     const host = (req.headers['x-forwarded-host'] as string) || req.get('host');
     const origin = host ? `${proto}://${host}` : undefined;
-    const out = await buildOAuthProviderUrl(provider, origin);
+    const openerOrigin =
+      typeof req.query.opener_origin === 'string' && req.query.opener_origin
+        ? req.query.opener_origin
+        : typeof req.headers.origin === 'string'
+          ? req.headers.origin
+          : origin;
+    const out = await buildOAuthProviderUrl(provider, origin, openerOrigin, db);
     if (!out.ok) {
       res.status(out.status).json(out);
       return;
@@ -566,24 +687,27 @@ export function createApiRouter(db: DatabaseSync): express.Router {
     res.json(out);
   });
 
-  router.post('/v1/auth/oauth/exchange', async (req, res) => {
+  const performOAuthExchange = async (
+    req: Request,
+    input: { code?: string; state?: string; access_token?: string; provider?: string }
+  ) => {
     const ip = getClientIp(req);
-    const accessToken = req.body?.access_token ? String(req.body.access_token) : '';
-    const code = req.body?.code ? String(req.body.code) : '';
-    const state = req.body?.state ? String(req.body.state) : '';
-    const provider = req.body?.provider ? String(req.body.provider) : 'oauth';
+    const accessToken = input.access_token || '';
+    const code = input.code || '';
+    const state = input.state || '';
+    const provider = input.provider || 'oauth';
 
-    const proto = (req.headers['x-forwarded-proto'] as string) || req.protocol || 'http';
+    const proto = getRequestProto(req);
     const host = (req.headers['x-forwarded-host'] as string) || req.get('host');
     const origin = host ? `${proto}://${host}` : undefined;
-    const effectiveAppUrl = (process.env.APP_URL?.trim() || origin || 'http://localhost:3000').replace(/\/+$/, '');
+    const effectiveAppUrl = getEffectiveAppUrl(origin);
     const fallbackRedirectUri = `${effectiveAppUrl}/auth/callback`;
 
-    const hasDirectGoogle = Boolean(
-      process.env.GOOGLE_OAUTH_CLIENT_ID?.trim() && process.env.GOOGLE_OAUTH_CLIENT_SECRET?.trim()
-    );
+    const googleMode = resolveGoogleOAuthMode({
+      supabaseGoogleEnabled: Boolean(createSupabaseAnonClient()),
+    });
 
-    if (!accessToken && code && hasDirectGoogle && (provider === 'google' || state.startsWith('google.'))) {
+    if (!accessToken && code && googleMode === 'direct_google' && (provider === 'google' || state.startsWith('google.'))) {
       const directRes = await exchangeDirectGoogleCode(db, {
         code,
         state: state || null,
@@ -591,48 +715,52 @@ export function createApiRouter(db: DatabaseSync): express.Router {
         ipAddress: ip,
         userAgent: req.get('user-agent') ?? null,
       });
-      if (!directRes.ok) {
-        res.status(directRes.status).json(directRes);
-        return;
+      if (!directRes.ok) return directRes;
+      if (directRes.session?.session_id && isSupabaseStoreConfigured()) {
+        await syncSessionToSupabase(db, directRes.session.session_id);
       }
-      if (directRes.refresh_cookie_token) {
-        emitSessionCookie(res, directRes.refresh_cookie_token, directRes.expires_in);
-      }
-      await maybeAutoInitializePrivateJudge(db, directRes.owner);
-      res.json({
-        owner: directRes.owner,
-        access_token: directRes.access_token,
-        session: directRes.session,
-        mfa_required: directRes.mfa_required,
-        expires_in: directRes.expires_in,
-      });
-      return;
+      return directRes;
+    }
+
+    if (!accessToken && code && provider === 'google' && googleMode !== 'supabase_oauth') {
+      return {
+        ok: false as const,
+        status: 503,
+        error: 'OAUTH_NOT_CONFIGURED',
+        message: 'Google sign-in is not configured in this deployment.',
+      };
     }
 
     let finalToken = accessToken;
     if (!finalToken && code) {
       const sb = createSupabaseAnonClient();
       if (!sb) {
-        res.status(503).json({
+        return {
+          ok: false as const,
+          status: 503,
           error: 'OAUTH_NOT_CONFIGURED',
           message: 'Sign-in session exchange is currently unavailable.',
-        });
-        return;
+        };
       }
       const ex = await sb.auth.exchangeCodeForSession(code);
       if (ex.error || !ex.data.session?.access_token) {
-        res.status(401).json({
+        return {
+          ok: false as const,
+          status: 401,
           error: 'OAUTH_EXCHANGE_FAILED',
           message: 'Unable to complete sign-in. Please try again.',
-        });
-        return;
+        };
       }
       finalToken = ex.data.session.access_token;
     }
 
     if (!finalToken) {
-      res.status(400).json({ error: 'BAD_REQUEST', message: 'Authorization token or code is required.' });
-      return;
+      return {
+        ok: false as const,
+        status: 400,
+        error: 'BAD_REQUEST',
+        message: 'Authorization token or code is required.',
+      };
     }
 
     const finalized = await finalizeSupabaseAccessTokenLogin(
@@ -642,20 +770,114 @@ export function createApiRouter(db: DatabaseSync): express.Router {
       ip,
       req.get('user-agent') ?? null
     );
-    if (!finalized.ok) {
-      res.status(finalized.status).json(finalized);
+    if (finalized.ok && finalized.session?.session_id && isSupabaseStoreConfigured()) {
+      await syncSessionToSupabase(db, finalized.session.session_id);
+    }
+    return finalized;
+  };
+
+  router.post('/v1/auth/oauth/complete-popup', async (req, res) => {
+    const nonce = req.body?.nonce ? String(req.body.nonce).trim() : '';
+    const errText = req.body?.error ? String(req.body.error).trim() : '';
+    if (!nonce) {
+      res.status(400).json({ error: 'BAD_REQUEST', message: 'Missing OAuth handshake nonce.' });
       return;
     }
-    if (finalized.refresh_cookie_token) {
-      emitSessionCookie(res, finalized.refresh_cookie_token, finalized.expires_in);
+    if (errText) {
+      await completeOAuthHandshakeRecord(db, {
+        nonce,
+        status: 'ERROR',
+        error_message: errText,
+      });
+      res.status(400).json({ ok: false, error: 'OAUTH_CALLBACK_ERROR', message: errText });
+      return;
     }
-    await maybeAutoInitializePrivateJudge(db, finalized.owner);
+    const exchanged = await performOAuthExchange(req, {
+      code: req.body?.code ? String(req.body.code) : '',
+      state: req.body?.state ? String(req.body.state) : '',
+      access_token: req.body?.access_token ? String(req.body.access_token) : '',
+      provider: req.body?.provider ? String(req.body.provider) : 'google',
+    });
+    if (!exchanged.ok) {
+      await completeOAuthHandshakeRecord(db, {
+        nonce,
+        status: 'ERROR',
+        error_message: exchanged.message,
+      });
+      res.status(exchanged.status).json(exchanged);
+      return;
+    }
+    const saved = await completeOAuthHandshakeRecord(db, {
+      nonce,
+      status: 'COMPLETED',
+      result: {
+        owner: exchanged.owner,
+        access_token: exchanged.access_token,
+        refresh_cookie_token: exchanged.refresh_cookie_token,
+        mfa_required: exchanged.mfa_required,
+        expires_in: exchanged.expires_in,
+      },
+    });
+    if (!saved) {
+      res.status(404).json({ error: 'HANDSHAKE_NOT_FOUND', message: 'OAuth handshake expired or unknown.' });
+      return;
+    }
+    res.json({ ok: true });
+  });
+
+  router.get('/v1/auth/oauth/status', async (req, res) => {
+    const nonce = typeof req.query.nonce === 'string' ? req.query.nonce.trim() : '';
+    const secret = typeof req.query.secret === 'string' ? req.query.secret.trim() : '';
+    if (!nonce || !secret) {
+      res.status(400).json({ error: 'BAD_REQUEST', message: 'nonce and secret are required.' });
+      return;
+    }
+    const st = await getOAuthHandshakeStatus(db, nonce, secret);
+    if (!st.ok) {
+      res.status(st.status).json(st);
+      return;
+    }
+    if (st.state === 'COMPLETED' && st.owner && st.access_token) {
+      if (st.refresh_cookie_token) {
+        emitSessionCookie(res, st.refresh_cookie_token, st.expires_in ?? 3600, req);
+      }
+      res.json({
+        ok: true,
+        state: 'COMPLETED',
+        owner: st.owner,
+        access_token: st.access_token,
+        mfa_required: Boolean(st.mfa_required),
+        expires_in: st.expires_in,
+      });
+      return;
+    }
     res.json({
-      owner: finalized.owner,
-      access_token: finalized.access_token,
-      session: finalized.session,
-      mfa_required: finalized.mfa_required,
-      expires_in: finalized.expires_in,
+      ok: true,
+      state: st.state,
+      error_message: st.error_message ?? null,
+    });
+  });
+
+  router.post('/v1/auth/oauth/exchange', async (req, res) => {
+    const exchanged = await performOAuthExchange(req, {
+      code: req.body?.code ? String(req.body.code) : '',
+      state: req.body?.state ? String(req.body.state) : '',
+      access_token: req.body?.access_token ? String(req.body.access_token) : '',
+      provider: req.body?.provider ? String(req.body.provider) : 'oauth',
+    });
+    if (!exchanged.ok) {
+      res.status(exchanged.status).json(exchanged);
+      return;
+    }
+    if (exchanged.refresh_cookie_token) {
+      emitSessionCookie(res, exchanged.refresh_cookie_token, exchanged.expires_in, req);
+    }
+    res.json({
+      owner: exchanged.owner,
+      access_token: exchanged.access_token,
+      session: exchanged.session,
+      mfa_required: exchanged.mfa_required,
+      expires_in: exchanged.expires_in,
     });
   });
 
@@ -671,7 +893,10 @@ export function createApiRouter(db: DatabaseSync): express.Router {
       res.status(400).json({ error: 'BAD_REQUEST', message: 'Email is required.' });
       return;
     }
-    const out = await dispatchPasswordResetEmail(db, email, ip);
+    const proto = getRequestProto(req);
+    const host = (req.headers['x-forwarded-host'] as string) || req.get('host');
+    const origin = host ? `${proto}://${host}` : undefined;
+    const out = await dispatchPasswordResetEmail(db, email, ip, origin);
     if (!out.ok) {
       res.status(out.status).json(out);
       return;
@@ -681,13 +906,25 @@ export function createApiRouter(db: DatabaseSync): express.Router {
 
   router.post('/v1/auth/reset-password', async (req, res) => {
     const ip = getClientIp(req);
+    if (!checkRateLimit(`reset-pw:${ip}`, 10, 60_000)) {
+      res.status(429).json({ error: 'RATE_LIMIT_EXCEEDED', message: 'Too many password reset attempts. Please wait a minute.' });
+      return;
+    }
     const newPassword = String(req.body?.new_password ?? '');
     const recoveryToken = req.body?.recovery_token ? String(req.body.recovery_token) : '';
+    const recoveryCodeParam = req.body?.recovery_code ? String(req.body.recovery_code) : '';
+    const recoveryRefreshToken = req.body?.recovery_refresh_token ? String(req.body.recovery_refresh_token) : '';
     const email = req.body?.email ? String(req.body.email) : '';
-    const recoveryCode = req.body?.recovery_code ? String(req.body.recovery_code) : '';
+    const pkceCode = req.body?.code ? String(req.body.code) : '';
 
-    if (recoveryToken) {
-      const out = await completePasswordResetWithSupabaseToken(db, recoveryToken, newPassword);
+    if (recoveryToken || pkceCode) {
+      const out = await completePasswordReset(db, {
+        recoveryToken: recoveryToken || undefined,
+        recoveryCode: pkceCode || undefined,
+        recoveryRefreshToken: recoveryRefreshToken || undefined,
+        newPassword,
+        ipAddress: ip,
+      });
       if (!out.ok) {
         res.status(out.status).json(out);
         return;
@@ -696,10 +933,10 @@ export function createApiRouter(db: DatabaseSync): express.Router {
       return;
     }
 
-    if (email && recoveryCode) {
-      const out = recoverAccountWithRecoveryCode(db, {
+    if (email && recoveryCodeParam) {
+      const out = await recoverAccountWithRecoveryCode(db, {
         email,
-        recoveryCode,
+        recoveryCode: recoveryCodeParam,
         newPassword,
         ipAddress: ip,
       });
@@ -713,8 +950,21 @@ export function createApiRouter(db: DatabaseSync): express.Router {
 
     res.status(400).json({
       error: 'BAD_REQUEST',
-      message: 'Provide a recovery token from email or an account email + MFA recovery code.',
+      message: 'A valid password reset link or email + MFA recovery code is required.',
     });
+  });
+
+  // Non-production local Dev Mail Sink inspection endpoint (disabled in NODE_ENV=production)
+  router.get('/v1/dev/mailbox', (req, res) => {
+    if (process.env.NODE_ENV === 'production' || !isDevMailboxEnabled() || getCleanEnv('NODE_ENV') === 'production') {
+      res.status(404).json({ error: 'NOT_FOUND', message: 'Endpoint not available in production.' });
+      return;
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    const channel = typeof req.query.channel === 'string' ? req.query.channel : undefined;
+    const target = typeof req.query.target === 'string' ? req.query.target : undefined;
+    const messages = listDevMailboxMessages(db, { channel, target, limit: 25 });
+    res.json({ dev_mailbox_enabled: true, messages });
   });
 
   // TOTP Authenticator MFA (RFC 6238)
@@ -840,32 +1090,40 @@ export function createApiRouter(db: DatabaseSync): express.Router {
 
     const chain = verifyAuditHashChain(db);
     const supabase = await checkSupabaseIntegrationStatus();
-    const quota = db.prepare('SELECT * FROM connector_quotas WHERE connector = ?').get('olostep') as
-      | Record<string, unknown>
-      | undefined;
 
-    const sentinelTotalRow = db
-      .prepare(`SELECT COUNT(*) as cnt FROM sentinel_investigations WHERE owner_user_id = ?`)
+    const runsTotalRow = db
+      .prepare(`SELECT COUNT(*) as cnt FROM sentinel_runs WHERE owner_user_id = ?`)
       .get(ownerId) as { cnt: number };
-    const sentinelCompletedRow = db
-      .prepare(`SELECT COUNT(*) as cnt FROM sentinel_investigations WHERE owner_user_id = ? AND status = 'COMPLETED'`)
+    const runsDoneRow = db
+      .prepare(`SELECT COUNT(*) as cnt FROM sentinel_runs WHERE owner_user_id = ? AND status = 'done'`)
       .get(ownerId) as { cnt: number };
-    const sentinelHighRow = db
-      .prepare(`SELECT COUNT(*) as cnt FROM sentinel_investigations WHERE owner_user_id = ? AND risk_level IN ('HIGH','CRITICAL')`)
+    const runsWaitingRow = db
+      .prepare(`SELECT COUNT(*) as cnt FROM sentinel_runs WHERE owner_user_id = ? AND status = 'waiting_for_approval'`)
       .get(ownerId) as { cnt: number };
-    const sentinelReplannedRow = db
-      .prepare(
-        `SELECT COUNT(DISTINCT s.investigation_id) as cnt
-         FROM sentinel_investigation_steps s
-         JOIN sentinel_investigations i ON i.investigation_id = s.investigation_id
-         WHERE i.owner_user_id = ? AND s.replanned = 1`
-      )
-      .get(ownerId) as { cnt: number };
+
+    const originHost = (req.headers['x-forwarded-host'] as string) || req.get('host');
+    const platformStatus = await buildPlatformStatusReport(
+      db,
+      originHost ? `${getRequestProto(req)}://${originHost}` : undefined
+    );
+    const agentHealthList = agents.map((a) => computeAgentHealthStatus(db, ownerId, a));
+    const healthSummary = {
+      healthy: agentHealthList.filter((h) => h.health_status === 'Healthy').length,
+      needs_attention: agentHealthList.filter((h) => h.health_status === 'Needs Attention').length,
+      restricted: agentHealthList.filter((h) => h.health_status === 'Restricted').length,
+      suspended: agentHealthList.filter((h) => h.health_status === 'Suspended').length,
+    };
+    const incidents = buildIncidentCards(db, ownerId, 8);
+    const recentActivity = buildActivityTimeline(db, ownerId, { limit: 12 });
+    const gemini = getGeminiRuntimeStatus();
+    const dailyBudget = getDailyModelBudgetStatus(db, ownerId);
+    const killSwitch = isKillSwitchActive(db);
 
     res.json({
       counts: {
         total_agents: agents.length,
         active_agents: activeAgents,
+        inactive_agents: Math.max(agents.length - activeAgents, 0),
         revoked_agents: revokedAgents,
         blocked_calls: blockedRow.cnt,
         executed_calls: executedRow.cnt,
@@ -874,30 +1132,65 @@ export function createApiRouter(db: DatabaseSync): express.Router {
         security_alerts: openAlerts.cnt,
         committed_spend_inr: Number(totalSpendRow.total ?? 0),
       },
+      health_summary: healthSummary,
+      agents_needing_attention: agentHealthList.filter((h) => h.health_status !== 'Healthy'),
+      incidents,
+      recent_activity: recentActivity,
+      platform_status: platformStatus,
       sentinel_metrics: {
-        total_investigations: sentinelTotalRow.cnt,
-        completed_investigations: sentinelCompletedRow.cnt,
-        high_critical_findings: sentinelHighRow.cnt,
-        replanned_count: sentinelReplannedRow.cnt,
-        gemini_configured: Boolean(process.env.GEMINI_API_KEY?.trim()),
+        total_runs: runsTotalRow.cnt,
+        completed_runs: runsDoneRow.cnt,
+        waiting_for_approval: runsWaitingRow.cnt,
+        gemini_configured: gemini.configured,
+        model_label: gemini.label,
       },
       reason_distribution: reasonRows.map((r) => ({ reason_code: r.reason_code, count: Number(r.cnt) })),
       audit_chain: chain,
       supabase,
+      gemini,
+      daily_budget: dailyBudget,
+      kill_switch: killSwitch,
       integrations: {
-        gemini_configured: Boolean(process.env.GEMINI_API_KEY?.trim()),
-        olostep_configured: Boolean(process.env.OLOSTEP_API_KEY?.trim()),
-        olostep_quota: quota
-          ? {
-              daily_limit: Number(quota.daily_limit),
-              used_today: Number(quota.used_today),
-              enabled: Number(quota.enabled) === 1,
-            }
-          : null,
-        crustdata_status: 'deferred_per_blueprint',
-        bitsbee_ops_status: 'internal_testing_deferred',
+        gemini_configured: gemini.configured,
       },
     });
+  });
+
+  router.get('/v1/platform/status', requireOwner, async (req: AuthedRequest, res) => {
+    const proto = getRequestProto(req);
+    const host = (req.headers['x-forwarded-host'] as string) || req.get('host');
+    const origin = host ? `${proto}://${host}` : undefined;
+    const components = await buildPlatformStatusReport(db, origin);
+    res.json({ components, checked_at: new Date().toISOString() });
+  });
+
+  router.get('/v1/activity/timeline', requireOwner, (req: AuthedRequest, res) => {
+    const ownerId = req.workspaceOwnerId!;
+    const agentId = typeof req.query.agent_id === 'string' && req.query.agent_id ? req.query.agent_id : undefined;
+    const statusRaw = typeof req.query.status === 'string' ? req.query.status : undefined;
+    const status =
+      statusRaw === 'allowed' || statusRaw === 'blocked' || statusRaw === 'approval_required'
+        ? statusRaw
+        : undefined;
+    const type = typeof req.query.type === 'string' && req.query.type ? req.query.type : undefined;
+    const dateFrom = typeof req.query.date_from === 'string' && req.query.date_from ? req.query.date_from : undefined;
+    const dateTo = typeof req.query.date_to === 'string' && req.query.date_to ? req.query.date_to : undefined;
+    const limit = typeof req.query.limit === 'string' ? Number(req.query.limit) || 40 : 40;
+    const timeline = buildActivityTimeline(db, ownerId, {
+      agent_id: agentId,
+      status,
+      type,
+      date_from: dateFrom,
+      date_to: dateTo,
+      limit,
+    });
+    res.json({ timeline });
+  });
+
+  router.get('/v1/incidents', requireOwner, (req: AuthedRequest, res) => {
+    const ownerId = req.workspaceOwnerId!;
+    const limit = typeof req.query.limit === 'string' ? Math.min(Math.max(Number(req.query.limit) || 20, 1), 50) : 20;
+    res.json({ incidents: buildIncidentCards(db, ownerId, limit) });
   });
 
   // ── Agents & Credentials ──────────────────────────────────────────────────
@@ -907,6 +1200,7 @@ export function createApiRouter(db: DatabaseSync): express.Router {
       ...a,
       effective_scope: getAgentEffectiveScope(db, ownerId, a.id),
       spend_totals: getAgentSpendTotals(db, ownerId, a.id),
+      health: computeAgentHealthStatus(db, ownerId, a),
     }));
     res.json({ agents });
   });
@@ -1153,7 +1447,7 @@ export function createApiRouter(db: DatabaseSync): express.Router {
 
   // ── Runtime Security Gateway (Single Mandatory Execution Path) ────────────
   // Strictly authenticates the calling agent from its credential/token; never trusts body agent_id/owner_id.
-  router.post('/v1/gateway/invoke', async (req, res) => {
+  const handleAgentGatewayInvoke = async (req: Request, res: Response) => {
     const agentAuth = req.headers.authorization || String(req.headers['x-agent-key'] ?? '');
     const verified = verifyAgentCredentialOrToken(db, String(agentAuth));
     if (!verified.ok) {
@@ -1175,7 +1469,6 @@ export function createApiRouter(db: DatabaseSync): express.Router {
     }
 
     const body = (req.body ?? {}) as Record<string, unknown>;
-    // Reject explicit forged identity fields if supplied
     if (
       (typeof body.agent_id === 'string' && body.agent_id !== verified.agent.id) ||
       (typeof body.owner_id === 'string' && body.owner_id !== verified.agent.owner_user_id)
@@ -1209,7 +1502,9 @@ export function createApiRouter(db: DatabaseSync): express.Router {
             ? 401
             : 403;
     res.status(httpCode).json(gatewayRes);
-  });
+  };
+
+  router.post(['/v1/gateway/invoke', '/api/gateway/invoke'], handleAgentGatewayInvoke);
 
   // Owner-authenticated interactive simulator route for the Dashboard Workbench
   // (verifies owner owns the selected agent, then executes via the exact same RuntimeGateway)
@@ -1314,35 +1609,87 @@ export function createApiRouter(db: DatabaseSync): express.Router {
     res.json({ approvals: listOwnerApprovals(db, req.workspaceOwnerId!) });
   });
 
+  const processApprovalDecision = async (
+    req: AuthedRequest,
+    res: Response,
+    approvalId: string,
+    decision: 'APPROVED' | 'REJECTED',
+    autoExecute = true
+  ) => {
+    const ownerId = req.workspaceOwnerId!;
+    const existing = getApprovalById(db, ownerId, approvalId);
+    if (!existing) {
+      res.status(404).json({ error: 'APPROVAL_NOT_FOUND', message: 'Approval request not found.' });
+      return;
+    }
+
+    if (
+      decision === 'APPROVED' &&
+      existing.tool === 'revoke_agent' &&
+      !req.owner?.is_demo &&
+      !req.owner?.mfa_verified &&
+      !hasRecentStepUpAuth(db, req.owner!)
+    ) {
+      res.status(403).json({
+        error: 'STEP_UP_REQUIRED',
+        message: 'Confirm your password or 2FA before approving a permanent agent revocation.',
+      });
+      return;
+    }
+
+    const decideRes = decideApproval(db, ownerId, approvalId, decision);
+    if (!decideRes.ok) {
+      res.status(400).json(decideRes);
+      return;
+    }
+
+    let execRes = null;
+    if (decision === 'APPROVED' && autoExecute) {
+      execRes = await executeApprovedRequest(db, { owner_user_id: ownerId, approval_id: approvalId });
+    }
+
+    const resumedRun = await resumeSentinelRunAfterApproval(
+      db,
+      ownerId,
+      approvalId,
+      { decision, execution: execRes },
+      { synchronous: Boolean(req.body?.synchronous) }
+    );
+
+    res.json({
+      approval: getApprovalById(db, ownerId, approvalId) ?? decideRes.approval,
+      execution: execRes,
+      resumed_run: resumedRun,
+    });
+  };
+
+  router.post(
+    '/api/approvals/:id',
+    requireOwner,
+    requireRoles('owner', 'admin'),
+    requireSensitiveMfa,
+    async (req: AuthedRequest, res) => {
+      const decision = String(req.body?.decision ?? '').toUpperCase();
+      if (decision !== 'APPROVED' && decision !== 'REJECTED') {
+        res.status(400).json({ error: 'VALIDATION_ERROR', message: "decision must be 'APPROVED' or 'REJECTED'." });
+        return;
+      }
+      await processApprovalDecision(req, res, String(req.params.id), decision, req.body?.auto_execute !== false);
+    }
+  );
+
   router.post(
     '/v1/approvals/:id/approve',
     requireOwner,
     requireRoles('owner', 'admin'),
     requireSensitiveMfa,
     async (req: AuthedRequest, res) => {
-      const ownerId = req.workspaceOwnerId!;
-      const approvalId = String(req.params.id);
-      const decideRes = decideApproval(db, ownerId, approvalId, 'APPROVED');
-      if (!decideRes.ok) {
-        res.status(400).json(decideRes);
-        return;
-      }
-      if (req.body?.auto_execute !== false) {
-        const execRes = await executeApprovedRequest(db, { owner_user_id: ownerId, approval_id: approvalId });
-        res.json({ approval: decideRes.approval, execution: execRes });
-        return;
-      }
-      res.json({ approval: decideRes.approval });
+      await processApprovalDecision(req, res, String(req.params.id), 'APPROVED', req.body?.auto_execute !== false);
     }
   );
 
-  router.post('/v1/approvals/:id/reject', requireOwner, requireRoles('owner', 'admin'), (req: AuthedRequest, res) => {
-    const decideRes = decideApproval(db, req.workspaceOwnerId!, String(req.params.id), 'REJECTED');
-    if (!decideRes.ok) {
-      res.status(400).json(decideRes);
-      return;
-    }
-    res.json({ approval: decideRes.approval });
+  router.post('/v1/approvals/:id/reject', requireOwner, requireRoles('owner', 'admin'), async (req: AuthedRequest, res) => {
+    await processApprovalDecision(req, res, String(req.params.id), 'REJECTED', false);
   });
 
   router.post(
@@ -1433,11 +1780,31 @@ export function createApiRouter(db: DatabaseSync): express.Router {
     const text = events
       .map((e) => `${e.timestamp} | actor=${e.actor} | tool=${e.tool} | decision=${e.decision} (${e.reason_code}) | ${e.result_summary}`)
       .join('\n');
-    const summary = await summarizeAuditWithModel(text);
-    res.json(summary);
+    try {
+      const readerOut = await runIsolatedReader({
+        sourceLabel: 'Audit log summary',
+        rawText: text.slice(0, 3500) || 'No audit events recorded yet.',
+      });
+      const summaryParts: string[] = [];
+      if (readerOut.claims.length > 0) {
+        summaryParts.push(readerOut.claims.join(' '));
+      }
+      if (readerOut.red_flags.length > 0) {
+        summaryParts.push(`Red flags: ${readerOut.red_flags.join('; ')}`);
+      }
+      res.json({
+        provider: readerOut.reader_model,
+        summary: summaryParts.join('\n\n') || 'Audit trail reviewed with no notable anomalies.',
+      });
+    } catch {
+      res.json({
+        provider: 'AI unavailable',
+        summary: 'AI unavailable for summary; inspect the structured audit events and hash-chain status directly.',
+      });
+    }
   });
 
-  router.get('/v1/audit/verify', requireOwner, (_req, res) => {
+  router.get(['/v1/audit/verify', '/api/audit/verify'], requireOwner, (_req, res) => {
     res.json({ integrity: verifyAuditHashChain(db) });
   });
 
@@ -1454,7 +1821,7 @@ export function createApiRouter(db: DatabaseSync): express.Router {
   // ── Live Security Lab (Scenarios A-F) & System Health ─────────────────────
   router.post('/v1/lab/scenarios/:scenarioId', requireOwner, async (req: AuthedRequest, res) => {
     const rawId = String(req.params.scenarioId ?? '').toUpperCase();
-    const allowed: LabScenarioId[] = ['A', 'B', 'C', 'C_APPROVAL', 'D', 'E', 'F'];
+    const allowed: LabScenarioId[] = ['A', 'B', 'C', 'C_APPROVAL', 'D', 'E', 'F', 'G'];
     if (!allowed.includes(rawId as LabScenarioId)) {
       res.status(400).json({
         error: 'INVALID_SCENARIO',
@@ -1471,58 +1838,56 @@ export function createApiRouter(db: DatabaseSync): express.Router {
     res.json({ reset: true, message: 'Live Security Lab synthetic sandbox restored to clean initial seed state.' });
   });
 
-  // ── Demo Center & Sentinel Investigation Engine ───────────────────────────
-  router.get('/v1/demo/scenarios', (_req, res) => {
-    res.json({ scenarios: DEMO_SCENARIO_CATALOG });
+  // ── Real Sentinel Autonomous Runs (Gemini Interactions API) ───────────────
+  router.get('/api/sentinel/tools', requireOwner, (_req, res) => {
+    res.json({
+      tools: SENTINEL_TOOL_SPECS,
+      auto_tools: Array.from(SENTINEL_AUTO_TOOLS),
+      ask_tools: Array.from(SENTINEL_ASK_TOOLS),
+      gemini: getGeminiRuntimeStatus(),
+    });
   });
 
-  router.get('/v1/demo/sentinel/history', (_req, res) => {
-    res.json({ investigations: listSentinelInvestigations(db, 'usr_alex', true) });
+  router.get('/api/runs', requireOwner, (req: AuthedRequest, res) => {
+    const limit = typeof req.query.limit === 'string' ? Math.min(Math.max(Number(req.query.limit) || 25, 1), 60) : 25;
+    res.json({ runs: listSentinelRuns(db, req.workspaceOwnerId!, limit), gemini: getGeminiRuntimeStatus() });
   });
 
-  router.post('/v1/demo/sentinel/investigate', async (req, res) => {
-    const ip = getClientIp(req);
-    if (!checkRateLimit(`demo-sentinel:${ip}`, 45, 60_000)) {
-      res.status(429).json({ error: 'RATE_LIMIT_EXCEEDED', message: 'Demo investigation rate limit exceeded. Wait a moment and retry.' });
+  router.post('/api/runs', requireOwner, async (req: AuthedRequest, res) => {
+    const ownerId = req.workspaceOwnerId!;
+    if (!checkRateLimit(`sentinel-run:${ownerId}`, 25, 60_000)) {
+      res.status(429).json({ error: 'RATE_LIMIT_EXCEEDED', message: 'Too many Sentinel run requests. Wait a minute.' });
       return;
     }
-    const rawScenarioId = req.body?.scenario_id ? String(req.body.scenario_id) : undefined;
-    const validScenarioIds = DEMO_SCENARIO_CATALOG.map((s) => s.id);
-    if (rawScenarioId && !validScenarioIds.includes(rawScenarioId as DemoScenarioId)) {
-      res.status(400).json({ error: 'INVALID_SCENARIO', message: 'Unknown Demo scenario ID.' });
+    const goal = typeof req.body?.goal === 'string' ? req.body.goal.trim() : '';
+    if (!goal) {
+      res.status(400).json({ error: 'BAD_REQUEST', message: 'Goal prompt is required.' });
       return;
     }
-    const prompt = req.body?.prompt ? String(req.body.prompt).slice(0, 500) : undefined;
-    const targetAgentId = req.body?.target_agent_id ? String(req.body.target_agent_id).slice(0, 64) : undefined;
-
-    try {
-      // Strictly isolated to synthetic demo workspace 'usr_alex'
-      const report = await runSentinelInvestigation(db, {
-        owner_user_id: 'usr_alex',
-        is_demo: true,
-        scenario_id: rawScenarioId as DemoScenarioId | undefined,
-        prompt,
-        target_agent_id: targetAgentId,
-      });
-      res.json({ report });
-    } catch (err) {
-      res.status(500).json({
-        error: 'INVESTIGATION_FAILED',
-        message: err instanceof Error ? err.message : 'Sentinel investigation failed.',
-      });
-    }
+    const run = await startSentinelRun(db, {
+      owner_user_id: ownerId,
+      goal: goal.slice(0, 1000),
+      trigger_type: 'user',
+      synchronous: Boolean(req.body?.synchronous),
+    });
+    res.status(201).json({ run });
   });
 
-  router.post('/v1/demo/sentinel/investigate/stream', async (req, res) => {
-    const ip = getClientIp(req);
-    if (!checkRateLimit(`demo-sentinel-stream:${ip}`, 45, 60_000)) {
-      res.status(429).json({ error: 'RATE_LIMIT_EXCEEDED', message: 'Demo investigation stream rate limit exceeded.' });
+  router.get('/api/runs/:id', requireOwner, async (req: AuthedRequest, res) => {
+    const run = await getSentinelRunWithSteps(db, req.workspaceOwnerId!, String(req.params.id));
+    if (!run) {
+      res.status(404).json({ error: 'RUN_NOT_FOUND', message: 'Sentinel run not found.' });
       return;
     }
-    const rawScenarioId = req.body?.scenario_id ? String(req.body.scenario_id) : undefined;
-    const validScenarioIds = DEMO_SCENARIO_CATALOG.map((s) => s.id);
-    if (rawScenarioId && !validScenarioIds.includes(rawScenarioId as DemoScenarioId)) {
-      res.status(400).json({ error: 'INVALID_SCENARIO', message: 'Unknown Demo scenario ID.' });
+    res.json({ run });
+  });
+
+  router.get('/api/runs/:id/stream', requireOwner, async (req: AuthedRequest, res) => {
+    const ownerId = req.workspaceOwnerId!;
+    const runId = String(req.params.id);
+    const run = await getSentinelRunWithSteps(db, ownerId, runId);
+    if (!run) {
+      res.status(404).json({ error: 'RUN_NOT_FOUND', message: 'Sentinel run not found.' });
       return;
     }
 
@@ -1532,197 +1897,275 @@ export function createApiRouter(db: DatabaseSync): express.Router {
     res.flushHeaders?.();
 
     const writeEvent = (evt: unknown) => {
-      res.write(`data: ${JSON.stringify(evt)}\n\n`);
+      if (!res.writableEnded) {
+        res.write(`data: ${JSON.stringify(evt)}\n\n`);
+      }
     };
 
-    try {
-      await runSentinelInvestigation(
-        db,
-        {
-          owner_user_id: 'usr_alex',
-          is_demo: true,
-          scenario_id: rawScenarioId as DemoScenarioId | undefined,
-          prompt: req.body?.prompt ? String(req.body.prompt).slice(0, 500) : undefined,
-          target_agent_id: req.body?.target_agent_id ? String(req.body.target_agent_id).slice(0, 64) : undefined,
-        },
-        (evt) => writeEvent(evt)
-      );
-    } catch (err) {
-      writeEvent({
-        type: 'error',
-        message: err instanceof Error ? err.message : 'Streaming investigation failed.',
-      });
-    } finally {
-      res.end();
-    }
-  });
-
-  router.get('/v1/demo/sentinel/investigations/:id/export', (req, res) => {
-    const report = getSentinelInvestigationById(db, 'usr_alex', String(req.params.id));
-    if (!report || !report.is_demo) {
-      res.status(404).json({ error: 'INVESTIGATION_NOT_FOUND', message: 'Demo investigation not found.' });
-      return;
-    }
-    const format = String(req.query.format ?? 'json').toLowerCase();
-    if (format === 'markdown' || format === 'md') {
-      res.setHeader('Content-Type', 'text/markdown; charset=utf-8');
-      res.send(formatInvestigationMarkdown(report));
-      return;
-    }
-    res.json({ report });
-  });
-
-  router.post('/v1/demo/sentinel/investigations/:id/replay', async (req, res) => {
-    const report = await replaySentinelInvestigation(db, 'usr_alex', String(req.params.id));
-    if (!report) {
-      res.status(404).json({ error: 'INVESTIGATION_NOT_FOUND', message: 'Demo investigation not found.' });
-      return;
-    }
-    res.json({ report });
-  });
-
-  router.post('/v1/demo/sentinel/investigations/:id/cancel', (req, res) => {
-    const cancelRes = requestSentinelCancellation(db, 'usr_alex', String(req.params.id));
-    if (!cancelRes.found) {
-      res.status(404).json({ error: 'INVESTIGATION_NOT_FOUND', message: 'Demo investigation not found.' });
-      return;
-    }
-    res.json(cancelRes);
-  });
-
-  // Authenticated Workspace Sentinel 2.0 Endpoints (strictly scoped to caller's tenant)
-  router.get('/v1/sentinel/tools', requireOwner, (_req, res) => {
-    res.json({
-      tools: SENTINEL_TOOLS_CATALOG,
-      gemini: getGeminiProviderStatus(),
-    });
-  });
-
-  router.get('/v1/sentinel/investigations', requireOwner, (req: AuthedRequest, res) => {
-    res.json({
-      investigations: listSentinelInvestigations(
-        db,
-        req.workspaceOwnerId!,
-        req.owner?.is_demo ? undefined : false
-      ),
-    });
-  });
-
-  router.get('/v1/sentinel/investigations/:id', requireOwner, (req: AuthedRequest, res) => {
-    const report = getSentinelInvestigationById(db, req.workspaceOwnerId!, String(req.params.id));
-    if (!report) {
-      res.status(404).json({ error: 'INVESTIGATION_NOT_FOUND', message: 'Investigation not found for authenticated owner.' });
-      return;
-    }
-    res.json({ report });
-  });
-
-  router.get('/v1/sentinel/investigations/:id/export', requireOwner, (req: AuthedRequest, res) => {
-    const report = getSentinelInvestigationById(db, req.workspaceOwnerId!, String(req.params.id));
-    if (!report) {
-      res.status(404).json({ error: 'INVESTIGATION_NOT_FOUND', message: 'Investigation not found for authenticated owner.' });
-      return;
-    }
-    const format = String(req.query.format ?? 'json').toLowerCase();
-    if (format === 'markdown' || format === 'md') {
-      res.setHeader('Content-Type', 'text/markdown; charset=utf-8');
-      res.send(formatInvestigationMarkdown(report));
-      return;
-    }
-    res.json({ report });
-  });
-
-  router.post('/v1/sentinel/investigations/:id/cancel', requireOwner, (req: AuthedRequest, res) => {
-    const cancelRes = requestSentinelCancellation(db, req.workspaceOwnerId!, String(req.params.id));
-    if (!cancelRes.found) {
-      res.status(404).json({ error: 'INVESTIGATION_NOT_FOUND', message: 'Investigation not found for authenticated owner.' });
-      return;
-    }
-    res.json(cancelRes);
-  });
-
-  router.post('/v1/sentinel/investigations/:id/replay', requireOwner, async (req: AuthedRequest, res) => {
-    const report = await replaySentinelInvestigation(db, req.workspaceOwnerId!, String(req.params.id), {
-      role: req.owner?.role,
-      mfa_verified: Boolean(req.owner?.mfa_verified),
-    });
-    if (!report) {
-      res.status(404).json({ error: 'INVESTIGATION_NOT_FOUND', message: 'Investigation not found for authenticated owner.' });
-      return;
-    }
-    res.status(201).json({ report });
-  });
-
-  router.post('/v1/sentinel/investigations', requireOwner, async (req: AuthedRequest, res) => {
-    const ownerId = req.workspaceOwnerId!;
-    const prompt = String(req.body?.prompt ?? '').trim();
-    const targetAgentId = req.body?.target_agent_id ? String(req.body.target_agent_id).trim() : undefined;
-    if (!prompt) {
-      res.status(400).json({ error: 'BAD_REQUEST', message: 'Investigation prompt is required.' });
-      return;
-    }
-    try {
-      const report = await runSentinelInvestigation(db, {
-        owner_user_id: ownerId,
-        is_demo: Boolean(req.owner?.is_demo),
-        prompt: prompt.slice(0, 500),
-        target_agent_id: targetAgentId,
-        owner_role: req.owner?.role,
-        owner_mfa_verified: Boolean(req.owner?.mfa_verified),
-      });
-      res.status(201).json({ report });
-    } catch (err) {
-      res.status(500).json({
-        error: 'INVESTIGATION_FAILED',
-        message: err instanceof Error ? err.message : 'Workspace investigation failed.',
-      });
-    }
-  });
-
-  router.post('/v1/sentinel/investigations/stream', requireOwner, async (req: AuthedRequest, res) => {
-    const ownerId = req.workspaceOwnerId!;
-    const prompt = String(req.body?.prompt ?? '').trim();
-    const targetAgentId = req.body?.target_agent_id ? String(req.body.target_agent_id).trim() : undefined;
-    if (!prompt) {
-      res.status(400).json({ error: 'BAD_REQUEST', message: 'Investigation prompt is required.' });
-      return;
+    writeEvent({ type: 'started', run });
+    for (const step of run.steps ?? []) {
+      writeEvent({ type: 'step', run_id: run.id, step, status: run.status });
     }
 
-    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
-    res.setHeader('Cache-Control', 'no-cache, no-transform');
-    res.setHeader('Connection', 'keep-alive');
-    res.flushHeaders?.();
-
-    const writeEvent = (evt: unknown) => {
-      res.write(`data: ${JSON.stringify(evt)}\n\n`);
+    const emitTerminalAndClose = (curRun: typeof run) => {
+      if (curRun.status === 'done') {
+        writeEvent({ type: 'done', run: curRun });
+      } else if (curRun.status === 'stopped') {
+        writeEvent({ type: 'stopped', run: curRun });
+      } else if (curRun.status === 'paused') {
+        writeEvent({ type: 'paused', run: curRun });
+      } else if (curRun.status === 'waiting_for_approval' && curRun.pending_approval_id) {
+        writeEvent({ type: 'approval_wait', run: curRun, approval_id: curRun.pending_approval_id });
+      } else if (curRun.status === 'failed') {
+        writeEvent({ type: 'failed', run: curRun, message: curRun.error_message || 'Sentinel run failed.' });
+      }
+      if (!res.writableEnded) res.end();
     };
 
-    try {
-      await runSentinelInvestigation(
-        db,
-        {
-          owner_user_id: ownerId,
-          is_demo: Boolean(req.owner?.is_demo),
-          prompt: prompt.slice(0, 500),
-          target_agent_id: targetAgentId,
-          owner_role: req.owner?.role,
-          owner_mfa_verified: Boolean(req.owner?.mfa_verified),
-        },
-        (evt) => writeEvent(evt)
-      );
-    } catch (err) {
-      writeEvent({
-        type: 'error',
-        message: err instanceof Error ? err.message : 'Streaming investigation failed.',
-      });
-    } finally {
-      res.end();
+    if (run.status !== 'running' && run.status !== 'queued') {
+      emitTerminalAndClose(run);
+      return;
     }
+
+    let unsubscribe: (() => void) | null = null;
+    const heartbeat = setInterval(() => {
+      if (!res.writableEnded) res.write(': keepalive\n\n');
+    }, 15_000);
+
+    const finishStream = () => {
+      clearInterval(heartbeat);
+      if (unsubscribe) {
+        unsubscribe();
+        unsubscribe = null;
+      }
+      if (!res.writableEnded) res.end();
+    };
+
+    unsubscribe = subscribeSentinelRunEvents(runId, (evt) => {
+      writeEvent(evt);
+      if (
+        evt.type === 'done' ||
+        evt.type === 'stopped' ||
+        evt.type === 'paused' ||
+        evt.type === 'failed' ||
+        evt.type === 'approval_wait'
+      ) {
+        finishStream();
+      }
+    });
+
+    const latest = getSentinelRunSync(db, ownerId, runId);
+    if (latest && latest.status !== 'running' && latest.status !== 'queued') {
+      emitTerminalAndClose(latest);
+      clearInterval(heartbeat);
+      if (unsubscribe) {
+        unsubscribe();
+        unsubscribe = null;
+      }
+      return;
+    }
+
+    req.on('close', finishStream);
+  });
+
+  router.post('/api/runs/:id/stop', requireOwner, (req: AuthedRequest, res) => {
+    const run = stopSentinelRun(db, req.workspaceOwnerId!, String(req.params.id));
+    if (!run) {
+      res.status(404).json({ error: 'RUN_NOT_FOUND', message: 'Sentinel run not found.' });
+      return;
+    }
+    res.json({ run });
+  });
+
+  // ── Daily Patrol & Patrol Settings ────────────────────────────────────────
+  router.get('/api/settings/patrol', requireOwner, (req: AuthedRequest, res) => {
+    const ownerId = req.workspaceOwnerId!;
+    res.json({
+      settings: getPatrolSettings(db, ownerId),
+      briefings: listPatrolBriefings(db, ownerId),
+    });
+  });
+
+  router.post('/api/settings/patrol', requireOwner, requireRoles('owner', 'admin'), (req: AuthedRequest, res) => {
+    const settings = updatePatrolSettings(db, req.workspaceOwnerId!, {
+      enabled: typeof req.body?.enabled === 'boolean' ? req.body.enabled : undefined,
+      email_delivery: typeof req.body?.email_delivery === 'boolean' ? req.body.email_delivery : undefined,
+    });
+    res.json({ settings });
+  });
+
+  router.post('/api/patrol', async (req: AuthedRequest, res) => {
+    const configuredCron = getCleanEnv('CRON_SECRET');
+    const cronHeader = typeof req.headers['x-cron-secret'] === 'string' ? req.headers['x-cron-secret'].trim() : '';
+    const authHeader = typeof req.headers.authorization === 'string' ? req.headers.authorization.trim() : '';
+
+    if (cronHeader) {
+      if (!configuredCron) {
+        res.status(503).json({ error: 'CRON_NOT_CONFIGURED', message: 'CRON_SECRET is not configured.' });
+        return;
+      }
+      const a = Buffer.from(cronHeader, 'utf8');
+      const b = Buffer.from(configuredCron, 'utf8');
+      if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+        res.status(401).json({ error: 'INVALID_CRON_SECRET', message: 'Invalid CRON_SECRET.' });
+        return;
+      }
+      const sweep = await runScheduledPatrolSweep(db);
+      res.json({ ok: true, mode: 'scheduled_sweep', ...sweep });
+      return;
+    }
+
+    if (configuredCron && authHeader.startsWith('Bearer ')) {
+      const candidate = authHeader.slice(7).trim();
+      const a = Buffer.from(candidate, 'utf8');
+      const b = Buffer.from(configuredCron, 'utf8');
+      if (a.length === b.length && crypto.timingSafeEqual(a, b)) {
+        const sweep = await runScheduledPatrolSweep(db);
+        res.json({ ok: true, mode: 'scheduled_sweep', ...sweep });
+        return;
+      }
+    }
+
+    await requireOwner(req, res, async () => {
+      const run = await runDailyPatrolForUser(db, req.workspaceOwnerId!, true);
+      res.json({ ok: true, mode: 'manual', run });
+    });
+  });
+
+  // ── Live ShopBot (Attack Lab) ─────────────────────────────────────────────
+  router.post('/api/shopbot/run', requireOwner, async (req: AuthedRequest, res) => {
+    const ownerId = req.workspaceOwnerId!;
+    if (!checkRateLimit(`shopbot:${ownerId}`, 20, 60_000)) {
+      res.status(429).json({ error: 'RATE_LIMIT_EXCEEDED', message: 'Too many ShopBot runs. Wait a minute.' });
+      return;
+    }
+    const goal = typeof req.body?.goal === 'string' ? req.body.goal.trim() : '';
+    if (!goal) {
+      res.status(400).json({ error: 'BAD_REQUEST', message: 'goal is required for ShopBot.' });
+      return;
+    }
+    const result = await runLiveShopBot(db, ownerId, goal);
+    res.json(result);
+  });
+
+  // ── Labelled Demo Bank (Sandbox Credential Proxy Target) ──────────────────
+  router.get('/api/demo-bank/status', requireOwner, (req: AuthedRequest, res) => {
+    res.json(getDemoBankStatus(db, req.workspaceOwnerId!));
+  });
+
+  router.post('/api/demo-bank/seed', requireOwner, requireRoles('owner', 'admin'), (req: AuthedRequest, res) => {
+    const seeded = seedDemoBankCredential(
+      db,
+      req.workspaceOwnerId!,
+      typeof req.body?.password === 'string' ? req.body.password : undefined
+    );
+    res.status(201).json({ ...seeded, status: getDemoBankStatus(db, req.workspaceOwnerId!) });
+  });
+
+  router.post('/api/demo-bank/login', requireOwner, (req: AuthedRequest, res) => {
+    const username = String(req.body?.username ?? '').trim();
+    const password = String(req.body?.password ?? '');
+    const vaultItemId = typeof req.body?.vault_item_id === 'string' ? req.body.vault_item_id : undefined;
+    if (!username || !password) {
+      res.status(400).json({ error: 'BAD_REQUEST', message: 'username and password are required.' });
+      return;
+    }
+    const result = loginDemoBank(db, req.workspaceOwnerId!, {
+      actor: req.owner!.auth_user_id,
+      username,
+      password,
+      vault_item_id: vaultItemId,
+    });
+    res.status(result.ok ? 200 : 401).json(result);
+  });
+
+  // ── Global Kill Switch & Sentinel Memory ──────────────────────────────────
+  router.get('/api/kill-switch', requireOwner, (_req, res) => {
+    res.json({ active: isKillSwitchActive(db) });
+  });
+
+  router.post('/api/kill-switch', requireOwner, requireRoles('owner', 'admin'), requireSensitiveMfa, (req: AuthedRequest, res) => {
+    const active = Boolean(req.body?.active);
+    setGlobalKillSwitch(db, active);
+    appendAuditEvent(db, {
+      request_id: generateId('req'),
+      owner_user_id: req.workspaceOwnerId!,
+      actor: req.owner!.auth_user_id,
+      parent_chain: [],
+      tool: 'kill_switch',
+      action: active ? 'activate' : 'deactivate',
+      resource: 'global_runtime',
+      decision: 'EXECUTED',
+      reason_code: active ? 'KILL_SWITCH_ACTIVE' : 'POLICY_ALLOWED',
+      execution_status: 'SUCCEEDED',
+      policy_version: null,
+      channel: 'REST',
+      result_summary: active
+        ? 'Emergency global kill switch activated by owner; all autonomous agents stopped.'
+        : 'Global kill switch cleared by owner.',
+    });
+    res.json({ active: isKillSwitchActive(db) });
+  });
+
+  router.get('/api/memory', requireOwner, (req: AuthedRequest, res) => {
+    const rows = db
+      .prepare('SELECT id, owner_user_id, source, category, fact, created_at FROM sentinel_memory WHERE owner_user_id = ? ORDER BY created_at DESC LIMIT 60')
+      .all(req.workspaceOwnerId!) as Array<Record<string, unknown>>;
+    res.json({
+      memories: rows.map((r) => ({
+        id: String(r.id),
+        owner_user_id: String(r.owner_user_id),
+        source: String(r.source),
+        category: String(r.category),
+        fact: String(r.fact),
+        created_at: String(r.created_at),
+      })),
+    });
+  });
+
+  router.post('/api/memory', requireOwner, requireRoles('owner', 'admin'), (req: AuthedRequest, res) => {
+    const ownerId = req.workspaceOwnerId!;
+    const fact = typeof req.body?.fact === 'string' ? req.body.fact.trim().slice(0, 400) : '';
+    const category = typeof req.body?.category === 'string' && req.body.category.trim() ? req.body.category.trim().slice(0, 40) : 'general';
+    if (!fact) {
+      res.status(400).json({ error: 'BAD_REQUEST', message: 'Memory fact is required.' });
+      return;
+    }
+    const secrets = collectOwnerSecretsForScrubbing(db, ownerId);
+    if (containsOrLeaksSecret(fact, secrets)) {
+      res.status(400).json({ error: 'UNSAFE_INPUT_REJECTED', message: 'Passwords or secrets cannot be stored in Sentinel Memory.' });
+      return;
+    }
+    const id = generateId('mem');
+    const now = new Date().toISOString();
+    db.prepare(
+      `INSERT INTO sentinel_memory (id, owner_user_id, source, category, fact, created_at) VALUES (?, ?, 'user', ?, ?, ?)`
+    ).run(id, ownerId, category, fact, now);
+    syncRowToSupabaseBg('sentinel_memory', { id, owner_user_id: ownerId, source: 'user', category, fact, created_at: now }, 'id');
+    appendMemoryEventAudit(db, ownerId, 'add_memory', id, `Owner added verified Sentinel memory entry (${category}).`);
+    res.status(201).json({ memory: { id, owner_user_id: ownerId, source: 'user', category, fact, created_at: now } });
+  });
+
+  router.delete('/api/memory/:id', requireOwner, requireRoles('owner', 'admin'), (req: AuthedRequest, res) => {
+    const ownerId = req.workspaceOwnerId!;
+    const memId = String(req.params.id);
+    const existing = db
+      .prepare('SELECT id FROM sentinel_memory WHERE id = ? AND owner_user_id = ?')
+      .get(memId, ownerId) as { id: string } | undefined;
+    if (!existing) {
+      res.status(404).json({ error: 'NOT_FOUND', message: 'Memory entry not found.' });
+      return;
+    }
+    db.prepare('DELETE FROM sentinel_memory WHERE id = ? AND owner_user_id = ?').run(memId, ownerId);
+    void deleteSupabaseRows('sentinel_memory', { id: memId, owner_user_id: ownerId });
+    appendMemoryEventAudit(db, ownerId, 'delete_memory', memId, `Owner deleted Sentinel memory entry '${memId}'.`);
+    res.json({ deleted: true, id: memId });
   });
 
   router.get('/v1/system/health', requireOwner, async (_req, res) => {
     const chain = verifyAuditHashChain(db);
     const supabase = await checkSupabaseIntegrationStatus();
+    const gemini = getGeminiRuntimeStatus();
     const toolCountRow = db.prepare('SELECT COUNT(*) as cnt FROM tool_definitions WHERE enabled = 1').get() as {
       cnt: number;
     };
@@ -1737,8 +2180,19 @@ export function createApiRouter(db: DatabaseSync): express.Router {
         agent_limit_per_min: 120,
       },
       supabase,
+      gemini,
+      kill_switch: isKillSwitchActive(db),
       timestamp: new Date().toISOString(),
     });
+  });
+
+  router.post('/v1/system/integrations/verify', requireOwner, requireRoles('owner', 'admin'), async (req: AuthedRequest, res) => {
+    const proto = getRequestProto(req);
+    const host = (req.headers['x-forwarded-host'] as string) || req.get('host');
+    const origin = host ? `${proto}://${host}` : undefined;
+    const report = await runLiveIntegrationsVerification(origin);
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(report);
   });
 
   // ── Core Test Matrix & Demo Sandbox Controls ──────────────────────────────
@@ -1755,167 +2209,294 @@ export function createApiRouter(db: DatabaseSync): express.Router {
     });
   });
 
-  // ── Global Sentinel Assistant & Agent PDF Reports ─────────────────────────
-  router.post('/v1/assistant/public-help', (req, res) => {
-    const ip = getClientIp(req);
-    if (!checkRateLimit(`assistant-public:${ip}`, 40, 60_000)) {
-      res.status(429).json({ error: 'RATE_LIMIT_EXCEEDED', message: 'Assistant rate limit exceeded.' });
+  // ── Personal Vault, Step-Up Auth, Checkup, Plain Rules, Panic, Receipts ───
+  router.post('/v1/auth/reauthenticate', requireOwner, (req: AuthedRequest, res) => {
+    if (!checkRateLimit(`reauth:${req.owner!.auth_user_id}`, 12, 60_000)) {
+      res.status(429).json({ error: 'RATE_LIMIT_EXCEEDED', message: 'Too many verification attempts. Wait a minute.' });
       return;
     }
-    const message = String(req.body?.message ?? '').slice(0, 400);
-    res.json(runPublicAssistantHelp(message));
-  });
-
-  router.post('/v1/assistant/chat', requireOwner, async (req: AuthedRequest, res) => {
-    const message = String(req.body?.message ?? '').slice(0, 800);
-    const currentSection = req.body?.current_section ? String(req.body.current_section) : undefined;
-    try {
-      const response = await processAssistantChat(
-        db,
-        {
-          workspaceOwnerId: req.workspaceOwnerId!,
-          actorUserId: req.owner!.auth_user_id,
-          role: req.owner!.role,
-          isDemo: Boolean(req.owner?.is_demo),
-          mfaEnabled: Boolean(req.owner?.mfa_enabled),
-          mfaVerified: Boolean(req.owner?.mfa_verified),
-          currentSection,
-        },
-        { message }
-      );
-      res.json(response);
-    } catch (err) {
-      res.status(500).json({
-        error: 'ASSISTANT_ERROR',
-        message: err instanceof Error ? err.message : 'Assistant request failed.',
-      });
-    }
-  });
-
-  router.post('/v1/assistant/confirm', requireOwner, async (req: AuthedRequest, res) => {
-    const confirmationId = String(req.body?.confirmation_id ?? '').trim();
-    const rawDecision = String(req.body?.decision ?? '').toUpperCase();
-    if (!confirmationId || (rawDecision !== 'CONFIRM' && rawDecision !== 'CANCEL')) {
-      res.status(400).json({
-        error: 'BAD_REQUEST',
-        message: 'confirmation_id and decision (CONFIRM or CANCEL) are required.',
-      });
+    const keyErr = rejectUnexpectedKeys(req.body ?? {}, ['password', 'totp_code', 'confirm_demo']);
+    if (keyErr) {
+      res.status(400).json({ error: 'VALIDATION_ERROR', message: keyErr });
       return;
     }
-    const result = await resolveAssistantConfirmation(
-      db,
-      {
-        workspaceOwnerId: req.workspaceOwnerId!,
-        actorUserId: req.owner!.auth_user_id,
-        role: req.owner!.role,
-        isDemo: Boolean(req.owner?.is_demo),
-        mfaEnabled: Boolean(req.owner?.mfa_enabled),
-        mfaVerified: Boolean(req.owner?.mfa_verified),
-      },
-      { confirmation_id: confirmationId, decision: rawDecision as 'CONFIRM' | 'CANCEL' }
-    );
-    res.status(result.status).json(result);
-  });
-
-  router.get('/v1/assistant/agents/:agentId/report.pdf', requireOwner, (req: AuthedRequest, res) => {
-    const ownerId = req.workspaceOwnerId!;
-    const agentId = String(req.params.agentId ?? '').trim();
-    const report = generateAgentSecurityReportPdf(db, ownerId, agentId);
-    if (!report) {
-      res.status(404).json({ error: 'AGENT_NOT_FOUND', message: 'Agent not found in authenticated workspace.' });
-      return;
-    }
-
-    appendAuditEvent(db, {
-      request_id: generateId('req'),
-      owner_user_id: ownerId,
-      actor: req.owner!.auth_user_id,
-      parent_chain: [],
-      tool: 'global_sentinel_assistant',
-      action: 'export_agent_pdf_report',
-      resource: report.agent_id,
-      decision: 'EXECUTED',
-      reason_code: 'POLICY_ALLOWED',
-      execution_status: 'SUCCEEDED',
-      policy_version: null,
-      channel: 'REST',
-      result_summary: `Exported PDF security report '${report.filename}' (${report.page_count} page(s)) for ${report.agent_name} (${report.agent_id}).`,
+    const result = verifyAndMarkSessionReauth(db, req.owner!, {
+      password: typeof req.body?.password === 'string' ? req.body.password : undefined,
+      totp_code: typeof req.body?.totp_code === 'string' ? req.body.totp_code : undefined,
+      confirm_demo: Boolean(req.body?.confirm_demo),
     });
-
-    res.setHeader('Content-Type', 'application/pdf');
-    res.setHeader('Content-Disposition', `attachment; filename="${report.filename}"`);
-    res.setHeader('Cache-Control', 'no-store');
-    res.send(report.pdf_buffer);
-  });
-
-  // ── Private Judge Evaluation Environment (Target Owner Only) ──────────────
-  router.get('/v1/private-judge/status', requireOwner, async (req: AuthedRequest, res) => {
-    if (!isAuthorizedPrivateJudgeOwner(db, req.owner, req.workspaceOwnerId)) {
-      res.json({ authorized: false });
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error, message: result.message });
       return;
     }
-    const inspection = await inspectPrivateJudgeEnvironment(db);
-    const run = getLatestPrivateJudgeRun(db, req.workspaceOwnerId!);
-    res.json({ authorized: true, inspection, run });
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(result);
+  });
+
+  router.get('/v1/vault/items', requireOwner, (req: AuthedRequest, res) => {
+    if (req.owner?.is_demo && req.workspaceOwnerId === 'usr_alex') {
+      seedDemoVaultDataIfEmpty(db, 'usr_alex');
+    }
+    const category = typeof req.query.category === 'string' ? req.query.category : undefined;
+    const q = typeof req.query.q === 'string' ? req.query.q : undefined;
+    const items = listVaultItems(db, req.workspaceOwnerId!, { category, q });
+    const reminders = listVaultReminders(db, req.workspaceOwnerId!);
+    res.json({ items, reminders });
+  });
+
+  router.get('/v1/vault/reminders', requireOwner, (req: AuthedRequest, res) => {
+    res.json({ reminders: listVaultReminders(db, req.workspaceOwnerId!) });
+  });
+
+  router.post('/v1/vault/items', requireOwner, requireRoles('owner', 'admin'), (req: AuthedRequest, res) => {
+    const keyErr = rejectUnexpectedKeys(req.body, [
+      'category',
+      'title',
+      'subtitle',
+      'username_or_ref',
+      'secret',
+      'notes',
+      'attachment_name',
+      'attachment_mime',
+      'attachment_base64',
+      'expires_at',
+    ]);
+    if (keyErr) {
+      res.status(400).json({ error: 'VALIDATION_ERROR', message: keyErr });
+      return;
+    }
+    try {
+      const created = createVaultItem(db, req.workspaceOwnerId!, {
+        category: String(req.body.category ?? 'note') as VaultCategory,
+        title: String(req.body.title ?? ''),
+        subtitle: typeof req.body.subtitle === 'string' ? req.body.subtitle : undefined,
+        username_or_ref:
+          req.body.username_or_ref === null || typeof req.body.username_or_ref === 'string'
+            ? req.body.username_or_ref
+            : undefined,
+        secret: req.body.secret === null || typeof req.body.secret === 'string' ? req.body.secret : undefined,
+        notes: typeof req.body.notes === 'string' ? req.body.notes : undefined,
+        attachment_name: typeof req.body.attachment_name === 'string' ? req.body.attachment_name : undefined,
+        attachment_mime: typeof req.body.attachment_mime === 'string' ? req.body.attachment_mime : undefined,
+        attachment_base64: typeof req.body.attachment_base64 === 'string' ? req.body.attachment_base64 : undefined,
+        expires_at:
+          req.body.expires_at === null || typeof req.body.expires_at === 'string' ? req.body.expires_at : undefined,
+      });
+      res.status(201).json({ item: created });
+    } catch (err) {
+      const rawMsg = err instanceof Error ? err.message : 'Unable to save vault item.';
+      if (rawMsg.startsWith('VAULT_KEY_MISSING_IN_PRODUCTION')) {
+        res.status(503).json({
+          error: 'VAULT_KEY_MISSING_IN_PRODUCTION',
+          message: 'Set AGENTVAULT_VAULT_KEY (>= 32 characters) in Secrets to store encrypted Personal Vault items in production.',
+        });
+        return;
+      }
+      res.status(400).json({
+        error: 'VALIDATION_ERROR',
+        message: rawMsg,
+      });
+    }
+  });
+
+  router.patch('/v1/vault/items/:itemId', requireOwner, requireRoles('owner', 'admin'), (req: AuthedRequest, res) => {
+    const keyErr = rejectUnexpectedKeys(req.body, [
+      'title',
+      'subtitle',
+      'username_or_ref',
+      'secret',
+      'notes',
+      'expires_at',
+      'rotate_recommended',
+    ]);
+    if (keyErr) {
+      res.status(400).json({ error: 'VALIDATION_ERROR', message: keyErr });
+      return;
+    }
+    try {
+      const updated = updateVaultItem(db, req.workspaceOwnerId!, String(req.params.itemId), {
+        title: typeof req.body.title === 'string' ? req.body.title : undefined,
+        subtitle: typeof req.body.subtitle === 'string' ? req.body.subtitle : undefined,
+        username_or_ref:
+          req.body.username_or_ref === null || typeof req.body.username_or_ref === 'string'
+            ? req.body.username_or_ref
+            : undefined,
+        secret: req.body.secret === null || typeof req.body.secret === 'string' ? req.body.secret : undefined,
+        notes: typeof req.body.notes === 'string' ? req.body.notes : undefined,
+        expires_at:
+          req.body.expires_at === null || typeof req.body.expires_at === 'string' ? req.body.expires_at : undefined,
+        rotate_recommended:
+          typeof req.body.rotate_recommended === 'boolean' ? req.body.rotate_recommended : undefined,
+      });
+      if (!updated) {
+        res.status(404).json({ error: 'NOT_FOUND', message: 'Vault item not found.' });
+        return;
+      }
+      res.json({ item: updated });
+    } catch (err) {
+      const rawMsg = err instanceof Error ? err.message : 'Unable to update vault item.';
+      if (rawMsg.startsWith('VAULT_KEY_MISSING_IN_PRODUCTION')) {
+        res.status(503).json({
+          error: 'VAULT_KEY_MISSING_IN_PRODUCTION',
+          message: 'Set AGENTVAULT_VAULT_KEY (>= 32 characters) in Secrets to update encrypted Personal Vault items in production.',
+        });
+        return;
+      }
+      res.status(400).json({
+        error: 'VALIDATION_ERROR',
+        message: rawMsg,
+      });
+    }
+  });
+
+  router.delete('/v1/vault/items/:itemId', requireOwner, requireRoles('owner', 'admin'), (req: AuthedRequest, res) => {
+    const removed = deleteVaultItem(db, req.workspaceOwnerId!, String(req.params.itemId));
+    if (!removed) {
+      res.status(404).json({ error: 'NOT_FOUND', message: 'Vault item not found.' });
+      return;
+    }
+    res.json({ deleted: true, item_id: String(req.params.itemId) });
+  });
+
+  router.post('/v1/vault/items/:itemId/reveal', requireOwner, (req: AuthedRequest, res) => {
+    if (!checkRateLimit(`vault-reveal:${req.owner!.auth_user_id}`, 20, 60_000)) {
+      res.status(429).json({ error: 'RATE_LIMIT_EXCEEDED', message: 'Too many reveal requests.' });
+      return;
+    }
+    const keyErr = rejectUnexpectedKeys(req.body ?? {}, []);
+    if (keyErr) {
+      res.status(400).json({ error: 'VALIDATION_ERROR', message: keyErr });
+      return;
+    }
+    const effectiveOwner: AuthenticatedOwner = {
+      ...req.owner!,
+      auth_user_id: req.workspaceOwnerId!,
+    };
+    const result = revealVaultItemSecret(db, effectiveOwner, String(req.params.itemId));
+    res.setHeader('Cache-Control', 'no-store');
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error, message: result.message });
+      return;
+    }
+    res.json(result);
+  });
+
+  router.get('/v1/security/checkup', requireOwner, (req: AuthedRequest, res) => {
+    const report = runSecurityCheckup(db, req.workspaceOwnerId!);
+    res.json(report);
+  });
+
+  router.post('/v1/security/checkup/fix/:findingId', requireOwner, requireRoles('owner', 'admin'), (req: AuthedRequest, res) => {
+    const keyErr = rejectUnexpectedKeys(req.body ?? {}, []);
+    if (keyErr) {
+      res.status(400).json({ error: 'VALIDATION_ERROR', message: keyErr });
+      return;
+    }
+    const result = applyCheckupFix(
+      db,
+      { ...req.owner!, auth_user_id: req.workspaceOwnerId! },
+      String(req.params.findingId)
+    );
+    res.setHeader('Cache-Control', 'no-store');
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error, message: result.message });
+      return;
+    }
+    res.json(result);
+  });
+
+  router.get('/v1/policies/plain', requireOwner, (req: AuthedRequest, res) => {
+    const agentId = typeof req.query.agent_id === 'string' && req.query.agent_id ? req.query.agent_id : undefined;
+    res.json({ rules: listOwnerPlainRules(db, req.workspaceOwnerId!, agentId) });
+  });
+
+  router.post('/v1/policies/plain/preview', requireOwner, (req: AuthedRequest, res) => {
+    const keyErr = rejectUnexpectedKeys(req.body, ['sentence']);
+    if (keyErr) {
+      res.status(400).json({ error: 'VALIDATION_ERROR', message: keyErr });
+      return;
+    }
+    const sentence = String(req.body.sentence ?? '');
+    const preview = previewPlainRuleCompilation(sentence);
+    if (!preview.ok) {
+      res.status(400).json(preview);
+      return;
+    }
+    res.json(preview);
+  });
+
+  router.post('/v1/policies/plain/confirm', requireOwner, requireRoles('owner', 'admin'), (req: AuthedRequest, res) => {
+    const keyErr = rejectUnexpectedKeys(req.body, ['agent_id', 'sentence']);
+    if (keyErr) {
+      res.status(400).json({ error: 'VALIDATION_ERROR', message: keyErr });
+      return;
+    }
+    const saved = confirmAndSavePlainRule(db, req.workspaceOwnerId!, {
+      agent_id: String(req.body.agent_id ?? ''),
+      sentence: String(req.body.sentence ?? ''),
+    });
+    if (!saved.ok) {
+      res.status(saved.status).json({
+        error: saved.error,
+        message: saved.message,
+        examples: saved.examples,
+      });
+      return;
+    }
+    res.status(201).json(saved);
   });
 
   router.post(
-    '/v1/private-judge/initialize',
+    '/v1/security/panic',
     requireOwner,
-    requireRoles('owner'),
-    async (req: AuthedRequest, res) => {
-      if (!isAuthorizedPrivateJudgeOwner(db, req.owner, req.workspaceOwnerId)) {
-        res.status(403).json({
-          error: 'FORBIDDEN',
-          message: 'Access to Private Judge environment controls is not authorized for this account.',
-        });
-        return;
-      }
-      const run = await initializePrivateJudgeEnvironment(db);
-      res.json({ initialized: true, run });
-    }
-  );
-
-  router.post(
-    '/v1/private-judge/reseed',
-    requireOwner,
-    requireRoles('owner'),
-    requireSensitiveMfa,
-    async (req: AuthedRequest, res) => {
-      if (!isAuthorizedPrivateJudgeOwner(db, req.owner, req.workspaceOwnerId)) {
-        res.status(403).json({
-          error: 'FORBIDDEN',
-          message: 'Access to Private Judge environment controls is not authorized for this account.',
-        });
-        return;
-      }
-      const run = await initializePrivateJudgeEnvironment(db, { forceReseed: true });
-      res.json({ reseeded: true, run });
-    }
-  );
-
-  router.post(
-    '/v1/private-judge/reset',
-    requireOwner,
-    requireRoles('owner'),
+    requireRoles('owner', 'admin'),
     requireSensitiveMfa,
     (req: AuthedRequest, res) => {
-      if (!isAuthorizedPrivateJudgeOwner(db, req.owner, req.workspaceOwnerId)) {
-        res.status(403).json({
-          error: 'FORBIDDEN',
-          message: 'Access to Private Judge environment controls is not authorized for this account.',
-        });
+      const keyErr = rejectUnexpectedKeys(req.body ?? {}, ['reason']);
+      if (keyErr) {
+        res.status(400).json({ error: 'VALIDATION_ERROR', message: keyErr });
         return;
       }
-      const result = resetPrivateJudgeEnvironment(db, req.workspaceOwnerId!);
-      res.json({
-        reset: true,
-        ...result,
-        total_deleted: result.deleted_records_count,
-        message: 'Selective reset removed only tagged Private Judge records while preserving user data and audit integrity.',
-      });
+      const reason =
+        typeof req.body?.reason === 'string' && req.body.reason.trim()
+          ? req.body.reason.trim().slice(0, 200)
+          : undefined;
+      const result = triggerOwnerPanicButton(
+        db,
+        { ...req.owner!, auth_user_id: req.workspaceOwnerId! },
+        reason
+      );
+      res.json(result);
     }
   );
+
+  router.get('/v1/activity/receipts', requireOwner, (req: AuthedRequest, res) => {
+    const limit = typeof req.query.limit === 'string' ? Math.min(Math.max(Number(req.query.limit) || 40, 1), 100) : 40;
+    res.json({ receipts: syncAndListAgentReceipts(db, req.workspaceOwnerId!, limit) });
+  });
+
+  router.post('/v1/activity/receipts/:receiptId/undo', requireOwner, requireRoles('owner', 'admin'), (req: AuthedRequest, res) => {
+    const keyErr = rejectUnexpectedKeys(req.body ?? {}, []);
+    if (keyErr) {
+      res.status(400).json({ error: 'VALIDATION_ERROR', message: keyErr });
+      return;
+    }
+    const undone = undoAgentReceipt(db, req.workspaceOwnerId!, String(req.params.receiptId));
+    if (!undone.ok) {
+      res.status(undone.status).json({ error: undone.error, message: undone.message });
+      return;
+    }
+    res.json(undone);
+  });
+
+  router.get('/api/vault/history/:itemId', requireOwner, (req: AuthedRequest, res) => {
+    const history = getVaultItemHistory(db, req.workspaceOwnerId!, String(req.params.itemId));
+    if (history === null) {
+      res.status(404).json({ error: 'NOT_FOUND', message: 'Vault item not found.' });
+      return;
+    }
+    res.json({ history });
+  });
 
   // ── MCP JSON-RPC 2.0 Endpoint (Same Runtime Gateway) ──────────────────────
   router.post('/mcp', async (req, res) => {

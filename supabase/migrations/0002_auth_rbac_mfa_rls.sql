@@ -1,5 +1,5 @@
 -- AgentVault — Safe Non-Destructive Auth, RBAC, MFA & Organization RLS Migration
--- Target project: https://ajesphfwjbhsmtyjuppv.supabase.co
+-- Target project: Your Supabase project (configured via SUPABASE_URL / SUPABASE_DB_URL)
 -- Preserves all Stage 4 tables created in 0001_agentvault_schema_and_rls.sql.
 
 -- 1. Extend users table safely without dropping or recreating

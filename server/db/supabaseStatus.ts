@@ -1,7 +1,9 @@
+import { getCleanEnv, getEffectiveAppUrl } from '../core/env.ts';
+
 export interface SupabaseIntegrationStatus {
   project_url: string;
-  active_runtime_database: 'sqlite_wal_local';
-  supabase_status: 'connected_verified' | 'awaiting_server_credentials' | 'connection_error';
+  active_runtime_database: 'supabase_postgres_and_sqlite_cache' | 'sqlite_wal_local';
+  supabase_status: 'connected_verified' | 'awaiting_server_credentials' | 'connection_error' | 'not_configured';
   schema_migration_ready: boolean;
   rls_policies_defined: boolean;
   missing_env_vars: string[];
@@ -9,21 +11,32 @@ export interface SupabaseIntegrationStatus {
   detail: string;
 }
 
-const DEFAULT_PROJECT_URL = 'https://ajesphfwjbhsmtyjuppv.supabase.co';
-
 export async function checkSupabaseIntegrationStatus(): Promise<SupabaseIntegrationStatus> {
-  const projectUrl = (process.env.SUPABASE_URL?.trim() || DEFAULT_PROJECT_URL).replace(/\/+$/, '');
-  const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim() || '';
-  const dbUrl = process.env.SUPABASE_DB_URL?.trim() || '';
+  const projectUrl = getCleanEnv('SUPABASE_URL').replace(/\/+$/, '');
+  const serviceRoleKey = getCleanEnv('SUPABASE_SERVICE_ROLE_KEY');
+  const dbUrl = getCleanEnv('SUPABASE_DB_URL');
 
   const missing: string[] = [];
-  if (!process.env.SUPABASE_URL?.trim()) missing.push('SUPABASE_URL');
+  if (!projectUrl) missing.push('SUPABASE_URL');
   if (!serviceRoleKey) missing.push('SUPABASE_SERVICE_ROLE_KEY');
   if (!dbUrl) missing.push('SUPABASE_DB_URL');
 
   const verifiedAt = new Date().toISOString();
 
-  // Only claim connected if server-side service-role key is present AND a real API check succeeds.
+  if (!projectUrl) {
+    return {
+      project_url: '',
+      active_runtime_database: 'sqlite_wal_local',
+      supabase_status: 'not_configured',
+      schema_migration_ready: true,
+      rls_policies_defined: true,
+      missing_env_vars: missing,
+      verified_at: verifiedAt,
+      detail:
+        'Not configured. Running locally with SQLite WAL. Set SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY in environment secrets to enable durable PostgreSQL persistence.',
+    };
+  }
+
   if (!serviceRoleKey) {
     return {
       project_url: projectUrl,
@@ -34,14 +47,14 @@ export async function checkSupabaseIntegrationStatus(): Promise<SupabaseIntegrat
       missing_env_vars: missing,
       verified_at: verifiedAt,
       detail:
-        'Live runtime currently uses local SQLite WAL persistence. Supply SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, and SUPABASE_DB_URL server-side and apply supabase/migrations/0001_agentvault_schema_and_rls.sql to enable live Supabase verification.',
+        `Target Supabase project configured (${projectUrl}), awaiting SUPABASE_SERVICE_ROLE_KEY verification. Local runtime uses SQLite WAL at ${getEffectiveAppUrl()}.`,
     };
   }
 
   try {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 3500);
-    const resp = await fetch(`${projectUrl}/rest/v1/agents?select=id&limit=1`, {
+    const resp = await fetch(`${projectUrl}/rest/v1/sentinel_runs?select=id&limit=1`, {
       method: 'GET',
       headers: {
         apikey: serviceRoleKey,
@@ -54,13 +67,34 @@ export async function checkSupabaseIntegrationStatus(): Promise<SupabaseIntegrat
     if (resp.ok) {
       return {
         project_url: projectUrl,
-        active_runtime_database: 'sqlite_wal_local',
+        active_runtime_database: 'supabase_postgres_and_sqlite_cache',
         supabase_status: 'connected_verified',
         schema_migration_ready: true,
         rls_policies_defined: true,
         missing_env_vars: missing,
         verified_at: verifiedAt,
-        detail: `Verified live HTTPS connectivity and schema table access against ${projectUrl}.`,
+        detail: `Verified live Supabase PostgreSQL connectivity and Sentinel schema access against ${projectUrl}.`,
+      };
+    }
+
+    // Fallback check against core agents table in case 0006 migration has not yet been applied
+    const fallbackResp = await fetch(`${projectUrl}/rest/v1/agents?select=id&limit=1`, {
+      method: 'GET',
+      headers: {
+        apikey: serviceRoleKey,
+        Authorization: `Bearer ${serviceRoleKey}`,
+      },
+    });
+    if (fallbackResp.ok) {
+      return {
+        project_url: projectUrl,
+        active_runtime_database: 'supabase_postgres_and_sqlite_cache',
+        supabase_status: 'connected_verified',
+        schema_migration_ready: false,
+        rls_policies_defined: true,
+        missing_env_vars: missing,
+        verified_at: verifiedAt,
+        detail: `Connected to ${projectUrl} (apply supabase/migrations/0006_sentinel_real_agent_and_demobank.sql to persist Sentinel v2 tables).`,
       };
     }
 
@@ -72,7 +106,7 @@ export async function checkSupabaseIntegrationStatus(): Promise<SupabaseIntegrat
       rls_policies_defined: true,
       missing_env_vars: missing,
       verified_at: verifiedAt,
-      detail: `Supabase REST check returned HTTP ${resp.status}. Ensure supabase/migrations/0001_agentvault_schema_and_rls.sql has been applied and the service-role key is valid.`,
+      detail: `Supabase REST check returned HTTP ${resp.status}. Ensure SQL migrations in supabase/migrations/ are applied and SUPABASE_SERVICE_ROLE_KEY is valid.`,
     };
   } catch (err) {
     return {

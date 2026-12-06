@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { generateId } from '../core/crypto.ts';
+import { syncRowToSupabaseBg } from '../db/supabaseStore.ts';
 
 export type AlertSeverity = 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL';
 
@@ -28,6 +29,7 @@ export function createMonitoringAlert(
 ): MonitoringAlertRecord {
   const id = generateId('alrt');
   const created_at = new Date().toISOString();
+  const safeMsg = input.message.slice(0, 400);
   db.prepare(
     `INSERT INTO monitoring_alerts (
       id, owner_user_id, agent_id, request_id, severity, alert_type, message, acknowledged, created_at
@@ -39,9 +41,21 @@ export function createMonitoringAlert(
     input.request_id ?? null,
     input.severity,
     input.alert_type,
-    input.message.slice(0, 400),
+    safeMsg,
     created_at
   );
+
+  syncRowToSupabaseBg('monitoring_alerts', {
+    id,
+    owner_user_id: input.owner_user_id,
+    agent_id: input.agent_id ?? null,
+    request_id: input.request_id ?? null,
+    severity: input.severity,
+    alert_type: input.alert_type,
+    message: safeMsg,
+    acknowledged: false,
+    created_at,
+  }, 'id');
 
   return {
     id,
@@ -50,7 +64,7 @@ export function createMonitoringAlert(
     request_id: input.request_id ?? null,
     severity: input.severity,
     alert_type: input.alert_type,
-    message: input.message.slice(0, 400),
+    message: safeMsg,
     acknowledged: false,
     created_at,
   };
@@ -90,5 +104,14 @@ export function acknowledgeAlert(db: DatabaseSync, ownerUserId: string, alertId:
   const res = db
     .prepare('UPDATE monitoring_alerts SET acknowledged = 1 WHERE id = ? AND owner_user_id = ?')
     .run(alertId, ownerUserId);
+  if (res.changes > 0) {
+    const row = db.prepare('SELECT * FROM monitoring_alerts WHERE id = ?').get(alertId) as Record<string, unknown> | undefined;
+    if (row) {
+      syncRowToSupabaseBg('monitoring_alerts', {
+        ...row,
+        acknowledged: true,
+      }, 'id');
+    }
+  }
   return res.changes > 0;
 }

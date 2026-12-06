@@ -5,8 +5,12 @@ data/
 *.db-wal
 *.db-shm
 .env
-.env.local
-.env.*.local
+.env.*
+!.env.example
+.aistudio/
+public/assets/aistudio/
+agentvault_submission.zip
+bun.lock
 __pycache__/
 *.pyc
 .pytest_cache/
