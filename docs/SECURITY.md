@@ -8,15 +8,20 @@ AgentVault separates **Personal Vault storage**, **Deterministic Runtime Securit
 
 Vault item secrets (`vault_items.encrypted_secret`) and optional file attachments (`vault_items.attachment_encrypted`) are protected using authenticated **AES-256-GCM envelope encryption** implemented with Node.js `crypto`:
 
+- **Single Root Secret (`AGENTVAULT_SECRET`) & HKDF-SHA256 Subkey Separation**:
+  - `AGENTVAULT_SECRET` is the sole AgentVault-owned cryptographic root secret. Nothing outside `server/core/crypto.ts` and startup validation reads the raw secret.
+  - `deriveKey(purpose)` uses **HKDF-SHA256** (`crypto.hkdfSync`) with distinct `agentvault:<purpose>` info labels to derive independent 256-bit keys for `session-jwt`, `agent-jwt`, `oauth-state`, `otp-hmac`, `vault-master`, `totp-encryption`, `secret-reuse-hmac`, `audit-hmac`, and `cron` (used as the default `CRON_SECRET` unless an external scheduler overrides it).
+  - At startup, `runCryptoSelfTest()` verifies key separation across all purposes and runs an encrypt/decrypt round-trip self-test.
 - **Algorithm**: `aes-256-gcm` (Authenticated Encryption with Associated Data).
-- **Per-Item Key Derivation**: For every stored item and key version, the server derives a unique 256-bit data encryption key (`DEK`) using **HKDF-SHA256** (`crypto.hkdfSync`) over the configured master vault secret, bound to:
-  - Salt: `agentvault:vault:${owner_user_id}:${item_id}:v${key_version}`
-  - Info: `agentvault-vault-aes256gcm-v1`
-- **Unique 96-Bit Nonce Per Write**: Every encryption generates a fresh 12-byte random IV (`crypto.randomBytes(12)`). Rotating or editing an item increments `key_version` and generates a new nonce.
-- **Additional Authenticated Data (AAD)**: Encryption and decryption bind `${item_id}:${owner_user_id}:v${key_version}` as AAD so ciphertext cannot be copied or replayed across items or users.
-- **Master Key Handling (`AGENTVAULT_VAULT_KEY`)**:
-  - In **production** (`NODE_ENV=production`), `AGENTVAULT_VAULT_KEY` (or `AGENTVAULT_VAULT_SECRET`) must be set to at least 32 characters. Any vault encrypt/decrypt operation throws `VAULT_KEY_MISSING_IN_PRODUCTION` rather than falling back to a default key.
-  - In **local development** only, an ephemeral in-memory dev secret is derived from the runtime process when no explicit key is configured, and flagged in warnings.
+- **Per-Item Key Derivation**: For every stored vault item and `key_version`, the server derives a unique 256-bit data encryption key (`DEK`) using **HKDF-SHA256** over `deriveKey('vault-master')`, bound to:
+  - Salt: `${owner_user_id}:kv${key_version}`
+  - Info: `agentvault-vault:${item_id}:${owner_user_id}:v${key_version}`
+- **Unique 96-Bit Nonce Per Write**: Every encryption generates a fresh 12-byte random IV (`crypto.randomBytes(12)`). New items use `key_version = 2`; rotating or editing increments `key_version` and generates a new nonce.
+- **Legacy Backward Compatibility**: Existing `key_version = 1` items encrypted prior to the single-secret unification are decrypted via the legacy fallback path (if old migration env vars are present) and lazily re-encrypted under `key_version = 2` on access.
+- **Additional Authenticated Data (AAD)**: Encryption and decryption bind `${item_id}:${owner_user_id}` as AAD so ciphertext cannot be copied or replayed across items or users.
+- **Production vs. Local Dev Secret Handling**:
+  - In **production** (`NODE_ENV=production`), `AGENTVAULT_SECRET` must be set to at least 32 high-entropy characters (no placeholders or repeated sequences). Startup fails closed with a non-zero exit code if missing or weak (`MISSING_AGENTVAULT_SECRET` / `INSECURE_PRODUCTION_SECRET`).
+  - In **local development** only, if `AGENTVAULT_SECRET` is unset, the server generates a 256-bit random secret once, persists it to `data/.secret` (file mode `0600`, gitignored), and logs a warning so dev sessions and vault items survive restarts.
 
 ### What Is Encrypted vs What Is Server-Held (No False Claims)
 

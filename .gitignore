@@ -10,6 +10,7 @@ data/
 .aistudio/
 public/assets/aistudio/
 agentvault_submission.zip
+*.zip
 bun.lock
 __pycache__/
 *.pyc

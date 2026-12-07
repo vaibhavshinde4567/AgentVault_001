@@ -66,24 +66,20 @@ test('Vault Crypto: AES-256-GCM round-trip, unique nonces, AAD cross-owner bind,
   assert.throws(() => decryptVaultField(enc1, 'vlt_1', 'usr_other'));
   assert.throws(() => decryptVaultField(enc1, 'vlt_other', 'usr_one'));
 
-  // Production fail-closed when vault master key is missing or weak
+  // Production fail-closed when AGENTVAULT_SECRET is missing or weak
   const prevNodeEnv = process.env.NODE_ENV;
-  const prevVaultKey = process.env.AGENTVAULT_VAULT_KEY;
-  const prevVaultSecret = process.env.AGENTVAULT_VAULT_SECRET;
+  const prevSecret = process.env.AGENTVAULT_SECRET;
   try {
     process.env.NODE_ENV = 'production';
-    delete process.env.AGENTVAULT_VAULT_KEY;
-    delete process.env.AGENTVAULT_VAULT_SECRET;
-    assert.throws(() => assertVaultMasterSecret(), /VAULT_KEY_MISSING_IN_PRODUCTION/);
+    delete process.env.AGENTVAULT_SECRET;
+    assert.throws(() => assertVaultMasterSecret(), /MISSING_AGENTVAULT_SECRET/);
 
-    process.env.AGENTVAULT_VAULT_KEY = 'too-short';
-    assert.throws(() => assertVaultMasterSecret(), /VAULT_KEY_MISSING_IN_PRODUCTION/);
+    process.env.AGENTVAULT_SECRET = 'too-short';
+    assert.throws(() => assertVaultMasterSecret(), /INSECURE_PRODUCTION_SECRET/);
   } finally {
     process.env.NODE_ENV = prevNodeEnv;
-    if (prevVaultKey === undefined) delete process.env.AGENTVAULT_VAULT_KEY;
-    else process.env.AGENTVAULT_VAULT_KEY = prevVaultKey;
-    if (prevVaultSecret === undefined) delete process.env.AGENTVAULT_VAULT_SECRET;
-    else process.env.AGENTVAULT_VAULT_SECRET = prevVaultSecret;
+    if (prevSecret === undefined) delete process.env.AGENTVAULT_SECRET;
+    else process.env.AGENTVAULT_SECRET = prevSecret;
   }
 });
 

@@ -4,6 +4,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import {
   decryptVaultField,
   generateId,
+  getCronSecret,
   validatePasswordPolicy,
 } from '../core/crypto.ts';
 import { getCleanEnv } from '../core/env.ts';
@@ -487,11 +488,15 @@ function storeUntrustedInspectText(url: string, rawText: string): string {
 
 export function collectOwnerSecretsForScrubbing(db: DatabaseSync, ownerId: string): string[] {
   const secrets: string[] = [];
+  let cronSecret = '';
+  try {
+    cronSecret = getCronSecret();
+  } catch {
+    cronSecret = getCleanEnv('CRON_SECRET');
+  }
   const envKeys = [
-    getCleanEnv('SESSION_SECRET'),
-    getCleanEnv('AGENTVAULT_VAULT_KEY'),
     getCleanEnv('GEMINI_API_KEY'),
-    getCleanEnv('CRON_SECRET'),
+    cronSecret,
     getCleanEnv('SUPABASE_SERVICE_ROLE_KEY'),
   ].filter(Boolean);
   secrets.push(...envKeys);

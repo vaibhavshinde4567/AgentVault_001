@@ -34,7 +34,7 @@ import {
   simulatePolicyWhatIf,
 } from '../ai/sentinelToolsV2.ts';
 import { runLiveShopBot } from '../ai/shopBot.ts';
-import { generateId, signAgentToken } from '../core/crypto.ts';
+import { generateId, getCronSecret, signAgentToken } from '../core/crypto.ts';
 import { getCleanEnv, getEffectiveAppUrl } from '../core/env.ts';
 import type { AuthenticatedOwner, PolicyEffect, UserRole } from '../core/types.ts';
 import { resetSyntheticDemoState } from '../db/database.ts';
@@ -1995,7 +1995,7 @@ export function createApiRouter(db: DatabaseSync): express.Router {
   });
 
   router.post('/api/patrol', async (req: AuthedRequest, res) => {
-    const configuredCron = getCleanEnv('CRON_SECRET');
+    const configuredCron = getCronSecret();
     const cronHeader = typeof req.headers['x-cron-secret'] === 'string' ? req.headers['x-cron-secret'].trim() : '';
     const authHeader = typeof req.headers.authorization === 'string' ? req.headers.authorization.trim() : '';
 
@@ -2285,10 +2285,13 @@ export function createApiRouter(db: DatabaseSync): express.Router {
       res.status(201).json({ item: created });
     } catch (err) {
       const rawMsg = err instanceof Error ? err.message : 'Unable to save vault item.';
-      if (rawMsg.startsWith('VAULT_KEY_MISSING_IN_PRODUCTION')) {
+      if (
+        rawMsg.startsWith('MISSING_AGENTVAULT_SECRET') ||
+        rawMsg.startsWith('INSECURE_PRODUCTION_SECRET')
+      ) {
         res.status(503).json({
-          error: 'VAULT_KEY_MISSING_IN_PRODUCTION',
-          message: 'Set AGENTVAULT_VAULT_KEY (>= 32 characters) in Secrets to store encrypted Personal Vault items in production.',
+          error: 'MISSING_AGENTVAULT_SECRET',
+          message: 'Set AGENTVAULT_SECRET (>= 32 characters) in Secrets to store encrypted Personal Vault items in production.',
         });
         return;
       }
@@ -2335,10 +2338,13 @@ export function createApiRouter(db: DatabaseSync): express.Router {
       res.json({ item: updated });
     } catch (err) {
       const rawMsg = err instanceof Error ? err.message : 'Unable to update vault item.';
-      if (rawMsg.startsWith('VAULT_KEY_MISSING_IN_PRODUCTION')) {
+      if (
+        rawMsg.startsWith('MISSING_AGENTVAULT_SECRET') ||
+        rawMsg.startsWith('INSECURE_PRODUCTION_SECRET')
+      ) {
         res.status(503).json({
-          error: 'VAULT_KEY_MISSING_IN_PRODUCTION',
-          message: 'Set AGENTVAULT_VAULT_KEY (>= 32 characters) in Secrets to update encrypted Personal Vault items in production.',
+          error: 'MISSING_AGENTVAULT_SECRET',
+          message: 'Set AGENTVAULT_SECRET (>= 32 characters) in Secrets to update encrypted Personal Vault items in production.',
         });
         return;
       }

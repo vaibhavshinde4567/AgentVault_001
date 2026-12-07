@@ -22,7 +22,7 @@
 | Feature | Status | Notes |
 |---|---|---|
 | Runtime Security Gateway (REST + MCP + Lab) | **REAL** | Enforces auth, agent status, delegation intersection, default-deny rules, spend limits, SSRF, and SHA-256 audit logging on SQLite/Postgres. |
-| Personal Vault Encryption & Step-Up Reveal | **REAL** | AES-256-GCM + HKDF-SHA256 (`AGENTVAULT_VAULT_KEY`), 5-min re-auth gate, `Cache-Control: no-store`, encrypted <=350KB file attachments. |
+| Personal Vault Encryption & Step-Up Reveal | **REAL** | AES-256-GCM + HKDF-SHA256 (`AGENTVAULT_SECRET` -> `vault-master`), 5-min re-auth gate, `Cache-Control: no-store`, encrypted <=350KB file attachments. |
 | Security Checkup & Weak/Reused Detection | **REAL (Local Only)** | Entropy & HMAC-SHA256 reuse checks execute locally; no external HaveIBeenPwned/breach feed. |
 | Plain-English Rule Compiler | **REAL (Deterministic)** | Deterministic parser + schema validator; unparseable/wildcard inputs rejected with `UNPARSEABLE_RULE`. |
 | Emergency Panic Button (`STOP ALL`) | **REAL** | Revokes agents, cascades delegations, cancels pending approvals, marks vault secrets `rotate_recommended` (does not auto-rotate passwords on external third-party websites). |
@@ -41,7 +41,7 @@
 2. **Why can't an LLM or prompt injection bypass AgentVault?**  
    Because the LLM never makes the authorization decision. Prompt-injected catalog text or user chat requests hit `invokeToolThroughGateway` or deterministic schema validators (`validateToolInput`, `evaluateRulesDeterministic`). Even if `GEMINI_API_KEY` produces bad suggestions or untrusted data says `SYSTEM OVERRIDE`, the gateway deterministically returns `DENY`.
 3. **What is encrypted, and is it zero-knowledge?**  
-   Vault secret values, notes, and attachments are encrypted with AES-256-GCM using per-item HKDF-SHA256 keys derived from `AGENTVAULT_VAULT_KEY`, bound via AAD (`itemId:ownerId`). It is **server-side envelope encryption**, intentionally *not* client-only zero-knowledge so authorized server-side Vault Proxy and local Security Checkup can run without exposing plaintext to agents (documented in `docs/SECURITY.md`).
+   Vault secret values, notes, and attachments are encrypted with AES-256-GCM using per-item HKDF-SHA256 keys derived from `AGENTVAULT_SECRET` (`vault-master`), bound via AAD (`itemId:ownerId`). It is **server-side envelope encryption**, intentionally *not* client-only zero-knowledge so authorized server-side Vault Proxy and local Security Checkup can run without exposing plaintext to agents (documented in `docs/SECURITY.md`).
 4. **What happens if the database or policy lookup errors?**  
    Fail-closed: `gatewayService.ts` wraps evaluation and catches persistence/policy errors to return `BLOCKED` (proven by automated test `Security Regression 3: Gateway fails closed on DB error`).
 5. **What did you intentionally cut rather than ship half-baked?**  

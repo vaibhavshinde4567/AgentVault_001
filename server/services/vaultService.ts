@@ -177,7 +177,7 @@ export function createVaultItem(
 
   const id = generateId('vlt');
   const now = new Date().toISOString();
-  const keyVersion = 1;
+  const keyVersion = 2;
 
   let encSecret: string | null = null;
   let secretNonce: string | null = null;
@@ -762,6 +762,48 @@ export function revealVaultItemSecret(
     );
   }
 
+  // Lazy migration: if decrypted from legacy key_version 1, re-encrypt under key_version 2
+  let resolvedKeyVersion = Number(row.key_version ?? 1);
+  if (resolvedKeyVersion === 1 && secret) {
+    try {
+      const reEncrypted = encryptVaultField(secret, itemId, owner.auth_user_id, 2);
+      const newHmac = computeLocalSecretHmac(secret);
+      let newAttCipher: string | null = null;
+      let newAttNonce: string | null = null;
+      let newAttTag: string | null = null;
+      if (attachmentBase64) {
+        const reAtt = encryptVaultField(attachmentBase64, `${itemId}:att`, owner.auth_user_id, 2);
+        newAttCipher = reAtt.ciphertext;
+        newAttNonce = reAtt.nonce;
+        newAttTag = reAtt.tag;
+      }
+      db.prepare(
+        `UPDATE vault_items
+         SET encrypted_secret = ?, secret_nonce = ?, secret_tag = ?, secret_hmac = ?,
+             attachment_encrypted = COALESCE(?, attachment_encrypted),
+             attachment_nonce = COALESCE(?, attachment_nonce),
+             attachment_tag = COALESCE(?, attachment_tag),
+             key_version = 2
+         WHERE id = ? AND owner_user_id = ?`
+      ).run(
+        reEncrypted.ciphertext,
+        reEncrypted.nonce,
+        reEncrypted.tag,
+        newHmac,
+        newAttCipher,
+        newAttNonce,
+        newAttTag,
+        itemId,
+        owner.auth_user_id
+      );
+      resolvedKeyVersion = 2;
+      void syncVaultItemToSupabase(db, itemId);
+      console.warn(`[AgentVault Migration] Vault item ${itemId} lazily migrated from key_version 1 to key_version 2.`);
+    } catch {
+      // Lazy migration failure should not prevent revealing the secret
+    }
+  }
+
   const now = new Date().toISOString();
   db.prepare('UPDATE vault_items SET last_revealed_at = ? WHERE id = ? AND owner_user_id = ?').run(
     now,
@@ -793,7 +835,7 @@ export function revealVaultItemSecret(
     attachment_name: row.attachment_name ? String(row.attachment_name) : null,
     attachment_mime: row.attachment_mime ? String(row.attachment_mime) : null,
     attachment_base64: attachmentBase64,
-    key_version: Number(row.key_version ?? 1),
+    key_version: resolvedKeyVersion,
   };
 }
 
@@ -879,6 +921,29 @@ export function executeVaultProxyUse(
     String(itemRow.id),
     ownerId
   );
+
+  if (Number(itemRow.key_version ?? 1) === 1 && plaintextSecret) {
+    try {
+      const reEncrypted = encryptVaultField(plaintextSecret, String(itemRow.id), ownerId, 2);
+      const newHmac = computeLocalSecretHmac(plaintextSecret);
+      db.prepare(
+        `UPDATE vault_items
+         SET encrypted_secret = ?, secret_nonce = ?, secret_tag = ?, secret_hmac = ?, key_version = 2
+         WHERE id = ? AND owner_user_id = ?`
+      ).run(
+        reEncrypted.ciphertext,
+        reEncrypted.nonce,
+        reEncrypted.tag,
+        newHmac,
+        String(itemRow.id),
+        ownerId
+      );
+      void syncVaultItemToSupabase(db, String(itemRow.id));
+      console.warn(`[AgentVault Migration] Vault item ${String(itemRow.id)} lazily migrated from key_version 1 to key_version 2 during proxy use.`);
+    } catch {
+      // Do not fail proxy use if lazy migration update fails
+    }
+  }
 
   try {
     const isDemoBankTarget =

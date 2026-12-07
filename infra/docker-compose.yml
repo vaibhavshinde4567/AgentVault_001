@@ -15,7 +15,7 @@ services:
       context: ../services/api
     environment:
       AGENTVAULT_DATABASE_URL: postgresql+psycopg://postgres:${POSTGRES_PASSWORD:-postgres}@postgres:5432/agentvault
-      AGENTVAULT_JWT_SECRET: ${AGENTVAULT_JWT_SECRET}
+      AGENTVAULT_SECRET: ${AGENTVAULT_SECRET}
     ports:
       - "8000:8000"
     depends_on:

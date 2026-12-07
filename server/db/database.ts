@@ -1387,7 +1387,7 @@ export function seedDatabase(db: DatabaseSync, options?: { skipAuditGenesis?: bo
 
   // 1. Seed two isolated demo owners (Demo & Tenant B isolation verification)
   const insertUser = db.prepare(
-    `INSERT INTO users (
+    `INSERT OR IGNORE INTO users (
       auth_user_id, email, display_name, password_hash, role,
       email_verified, auth_provider, organization_id, is_demo, password_updated_at, created_at
     ) VALUES (?, ?, ?, ?, ?, 1, 'demo', ?, 1, ?, ?)`
@@ -1414,13 +1414,13 @@ export function seedDatabase(db: DatabaseSync, options?: { skipAuditGenesis?: bo
   );
 
   const insertOrg = db.prepare(
-    'INSERT INTO organizations (id, name, owner_user_id, is_demo, created_at) VALUES (?, ?, ?, 1, ?)'
+    'INSERT OR IGNORE INTO organizations (id, name, owner_user_id, is_demo, created_at) VALUES (?, ?, ?, 1, ?)'
   );
   insertOrg.run('org_demo_alex', 'AgentVault Demo Workspace', 'usr_alex', now);
   insertOrg.run('org_demo_blair', 'Tenant B Isolation Workspace', 'usr_blair', now);
 
   const insertOrgMember = db.prepare(
-    'INSERT INTO organization_members (organization_id, user_id, role, invited_by, created_at) VALUES (?, ?, ?, ?, ?)'
+    'INSERT OR IGNORE INTO organization_members (organization_id, user_id, role, invited_by, created_at) VALUES (?, ?, ?, ?, ?)'
   );
   insertOrgMember.run('org_demo_alex', 'usr_alex', 'owner', 'usr_alex', now);
   insertOrgMember.run('org_demo_blair', 'usr_blair', 'owner', 'usr_blair', now);
@@ -1601,7 +1601,7 @@ export function seedDatabase(db: DatabaseSync, options?: { skipAuditGenesis?: bo
 
   // 3. Seed Agents
   const insertAgent = db.prepare(
-    'INSERT INTO agents (id, owner_user_id, parent_agent_id, name, purpose, status, depth, expires_at, token_version, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+    'INSERT OR IGNORE INTO agents (id, owner_user_id, parent_agent_id, name, purpose, status, depth, expires_at, token_version, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
   );
   insertAgent.run(
     'agt_shopping_parent',
@@ -1680,7 +1680,7 @@ export function seedDatabase(db: DatabaseSync, options?: { skipAuditGenesis?: bo
   // Note: For reproducible test fixtures we derive a deterministic demo key hash only for test harness;
   // in runtime UI users rotate/issue fresh high-entropy keys shown once.
   const insertCred = db.prepare(
-    'INSERT INTO agent_credentials (id, agent_id, key_prefix, secret_hash, created_at, expires_at, revoked_at, last_used_at) VALUES (?, ?, ?, ?, ?, ?, NULL, NULL)'
+    'INSERT OR IGNORE INTO agent_credentials (id, agent_id, key_prefix, secret_hash, created_at, expires_at, revoked_at, last_used_at) VALUES (?, ?, ?, ?, ?, ?, NULL, NULL)'
   );
   insertCred.run(
     'cred_parent_demo',
@@ -1733,7 +1733,7 @@ export function seedDatabase(db: DatabaseSync, options?: { skipAuditGenesis?: bo
 
   // 5. Seed Versioned Policies & Rules (Default DENY)
   const insertPolicy = db.prepare(
-    'INSERT INTO policies (id, owner_user_id, subject_agent_id, name, version, default_effect, active_from, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
+    'INSERT OR IGNORE INTO policies (id, owner_user_id, subject_agent_id, name, version, default_effect, active_from, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
   );
   insertPolicy.run(
     'pol_parent_v1',
@@ -1803,7 +1803,7 @@ export function seedDatabase(db: DatabaseSync, options?: { skipAuditGenesis?: bo
   );
 
   const insertRule = db.prepare(
-    'INSERT INTO policy_rules (id, policy_id, resource, action, effect, constraints_json, priority, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+    'INSERT OR IGNORE INTO policy_rules (id, policy_id, resource, action, effect, constraints_json, priority, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
   );
   // Parent rules: catalog:read ALLOW, cart:write ALLOW, agent:delegate ALLOW, payment:purchase ALLOW (<=2000, approval >1000, daily <=5000), email:read explicit DENY
   insertRule.run('rule_p_1', 'pol_parent_v1', 'catalog', 'read', 'ALLOW', JSON.stringify({ max_usage_count: 500 }), 100, futureExpiry);

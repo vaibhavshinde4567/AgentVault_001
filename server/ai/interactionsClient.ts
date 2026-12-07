@@ -94,9 +94,16 @@ function getHttpStatus(err: unknown): number | null {
 
 function isRateLimitError(err: unknown): boolean {
   const status = getHttpStatus(err);
-  if (status === 429) return true;
+  if (status === 429 || status === 503) return true;
   const msg = err instanceof Error ? err.message.toLowerCase() : String(err ?? '').toLowerCase();
-  return msg.includes('resource_exhausted') || msg.includes('rate limit') || msg.includes('too many requests');
+  return (
+    msg.includes('resource_exhausted') ||
+    msg.includes('rate limit') ||
+    msg.includes('too many requests') ||
+    msg.includes('high demand') ||
+    msg.includes('overloaded') ||
+    msg.includes('503')
+  );
 }
 
 function isAuthOrConfigError(err: unknown): boolean {
@@ -115,13 +122,13 @@ async function withRateLimitRetry<T>(fn: () => Promise<T>): Promise<T> {
     return await fn();
   } catch (err) {
     if (isRateLimitError(err)) {
-      await sleep(1200);
+      await sleep(1500);
       try {
         return await fn();
       } catch (retryErr) {
         if (isRateLimitError(retryErr)) {
           throw new GeminiRateLimitError(
-            retryErr instanceof Error ? retryErr.message : 'Gemini rate limit reached.'
+            retryErr instanceof Error ? retryErr.message : 'Gemini rate limit or high demand reached.'
           );
         }
         if (isAuthOrConfigError(retryErr)) {
@@ -186,7 +193,21 @@ export async function runPlannerInteractionTurn(params: {
         `Interaction ${params.previousInteractionId} is unavailable on server.`
       );
     }
-    throw err;
+    // Automatic fallback to READER_MODEL (gemini-3.5-flash-lite) if gemini-4-hydrogen encounters 503 high demand or rate limit
+    if (model === PLANNER_MODEL && (status === 503 || status === 429 || isRateLimitError(err))) {
+      const fallbackBody = {
+        ...requestBody,
+        model: READER_MODEL,
+        generation_config: undefined,
+      };
+      try {
+        interaction = await ai.interactions.create(fallbackBody as never);
+      } catch (fallbackErr) {
+        throw fallbackErr;
+      }
+    } else {
+      throw err;
+    }
   }
 
   const steps = Array.isArray(interaction.steps) ? interaction.steps : [];

@@ -132,7 +132,7 @@ export function seedDemoBankCredential(
 
   const itemId = generateId('vlt');
   const now = new Date().toISOString();
-  const enc = encryptVaultField(secret, itemId, ownerId, 1);
+  const enc = encryptVaultField(secret, itemId, ownerId, 2);
   const hmac = computeLocalSecretHmac(secret);
   const title = 'Demo Bank Sandbox Account';
 
@@ -141,7 +141,7 @@ export function seedDemoBankCredential(
       id, owner_user_id, category, title, subtitle, username_or_ref,
       encrypted_secret, secret_nonce, secret_tag, secret_hmac, key_version,
       notes, expires_at, rotate_recommended, last_revealed_at, created_at, updated_at
-    ) VALUES (?, ?, 'login', ?, 'demo-bank.agentvault.sandbox', ?, ?, ?, ?, ?, 1, ?, NULL, 0, NULL, ?, ?)`
+    ) VALUES (?, ?, 'login', ?, 'demo-bank.agentvault.sandbox', ?, ?, ?, ?, ?, 2, ?, NULL, 0, NULL, ?, ?)`
   ).run(
     itemId,
     ownerId,
@@ -167,7 +167,7 @@ export function seedDemoBankCredential(
     secret_nonce: enc.nonce,
     secret_tag: enc.tag,
     secret_hmac: hmac,
-    key_version: 1,
+    key_version: 2,
     notes: 'Sandbox login used exclusively for AgentVault credential proxy testing.',
     expires_at: null,
     rotate_recommended: false,

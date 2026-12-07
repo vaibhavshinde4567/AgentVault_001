@@ -2,13 +2,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import express from 'express';
-import { createDatabase, seedDatabase } from '../../server/db/database';
+import { createDatabase, seedDatabaseIfEmpty } from '../../server/db/database';
 import { createApiRouter } from '../../server/api/routes';
 import { generateTotpToken } from '../../server/core/totp';
 
 async function startTestServer() {
   const db = createDatabase(':memory:');
-  seedDatabase(db);
+  seedDatabaseIfEmpty(db);
   const app = express();
   app.use(express.json({ limit: '128kb' }));
   app.use(createApiRouter(db));
@@ -80,10 +80,10 @@ test('Registration enforces password policy, isolates org tenant from Judge Demo
 
     const token = String(reg.json.access_token);
 
-    // Tenant isolation: newly registered owner has 0 agents (never sees usr_alex's demo agents)
+    // Tenant isolation: newly registered owner has 2 default workspace agents (Sentinel and ShopBot) and never sees usr_alex's demo agents
     const agentsRes = await reqJson(srv.baseUrl, '/v1/agents', { token });
     assert.equal(agentsRes.status, 200);
-    assert.equal((agentsRes.json.agents as unknown[]).length, 0);
+    assert.equal((agentsRes.json.agents as unknown[]).length, 2);
 
     // Session refresh via remembered cookie works cleanly
     const cookiePair = reg.setCookie!.split(';')[0];

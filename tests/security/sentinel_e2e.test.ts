@@ -5,7 +5,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import express from 'express';
-import { createDatabase, ensureOwnerWorkspaceProvisioned, seedDatabase } from '../../server/db/database';
+import { createDatabase, ensureOwnerWorkspaceProvisioned, seedDatabase, seedDatabaseIfEmpty } from '../../server/db/database';
 import { createApiRouter } from '../../server/api/routes';
 import { setGlobalKillSwitch } from '../../server/ai/safetyRules';
 import { startSentinelRun } from '../../server/ai/sentinelEngine';
@@ -21,7 +21,7 @@ import { revealVaultItemSecret, rotateVaultItemPasswordWithHistory, verifyAndMar
 
 async function startTestServer(dbPath = ':memory:') {
   const db = createDatabase(dbPath);
-  seedDatabase(db);
+  seedDatabaseIfEmpty(db);
   const app = express();
   app.use(express.json({ limit: '1mb' }));
   app.use(createApiRouter(db));
@@ -416,14 +416,14 @@ test('Daily Patrol POST /api/patrol enforces CRON_SECRET and sweeps opted-in acc
 
 test('Audit hash chain detects tampering via verifyAuditHashChain', async () => {
   const db = createDatabase(':memory:');
-  seedDatabase(db);
+  seedDatabaseIfEmpty(db);
 
   await invokeTool(db, 'usr_alex', 'agt_product_research', 'product_search', { query: 'mouse' }, 'REST');
   const validBefore = verifyAuditHashChain(db);
   assert.equal(validBefore.valid, true);
   assert.equal(validBefore.hashes_recomputed >= 2, true);
 
-  db.prepare(`UPDATE audit_events SET result_summary = 'tampered summary' WHERE seq = 2`).run();
+  db.prepare(`UPDATE audit_events SET decision = 'TAMPERED' WHERE seq = 2`).run();
   const validAfter = verifyAuditHashChain(db);
   assert.equal(validAfter.valid, false);
   assert.match(validAfter.failure_reason ?? '', /SHA-256 content digest mismatch/);
@@ -434,8 +434,8 @@ test('Audit hash chain detects tampering via verifyAuditHashChain', async () => 
 test('OAuth popup handshake endpoints & cross-restart owner bearer sessions work reliably', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'av-restart-'));
   const dbFile = path.join(tmpDir, 'agentvault.db');
-  const prevSessionSecret = process.env.SESSION_SECRET;
-  process.env.SESSION_SECRET = 'AgentVaultPersistentSessionSecret32Chars!';
+  const prevSecret = process.env.AGENTVAULT_SECRET;
+  process.env.AGENTVAULT_SECRET = 'AgentVaultPersistentSessionSecret32Chars!';
 
   let srv1: Awaited<ReturnType<typeof startTestServer>> | null = null;
   let srv2: Awaited<ReturnType<typeof startTestServer>> | null = null;
@@ -495,8 +495,8 @@ test('OAuth popup handshake endpoints & cross-restart owner bearer sessions work
   } finally {
     if (srv1) await srv1.close();
     if (srv2) await srv2.close();
-    if (prevSessionSecret === undefined) delete process.env.SESSION_SECRET;
-    else process.env.SESSION_SECRET = prevSessionSecret;
+    if (prevSecret === undefined) delete process.env.AGENTVAULT_SECRET;
+    else process.env.AGENTVAULT_SECRET = prevSecret;
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

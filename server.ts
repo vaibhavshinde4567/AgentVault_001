@@ -3,7 +3,7 @@ import express from 'express';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createApiRouter } from './server/api/routes.ts';
-import { verifyJwt } from './server/core/crypto.ts';
+import { runCryptoSelfTest, verifyJwt } from './server/core/crypto.ts';
 import { validateRuntimeEnv } from './server/core/env.ts';
 import { getDb } from './server/db/database.ts';
 
@@ -19,6 +19,15 @@ async function startServer() {
     for (const err of envCheck.fatalErrors) {
       console.error(`[AgentVault Startup Error] ${err}`);
     }
+    process.exit(1);
+  }
+
+  try {
+    runCryptoSelfTest();
+  } catch (err) {
+    console.error(
+      `[AgentVault Startup Error] Crypto self-test failed: ${err instanceof Error ? err.message : String(err)}`
+    );
     process.exit(1);
   }
 

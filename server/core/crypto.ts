@@ -1,55 +1,99 @@
 import crypto from 'node:crypto';
-import { getCleanEnv } from './env.ts';
+import fs from 'node:fs';
+import path from 'node:path';
+import { getCleanEnv, validateSecretQuality } from './env.ts';
 import type { AuthenticatedAgentClaims, AuthenticatedOwner } from './types.ts';
 
-// In-memory random fallback only when both SESSION_SECRET and SUPABASE_SERVICE_ROLE_KEY are unset.
+export { validateSecretQuality };
+
+// In-memory fallback if persistent data/.secret write fails in dev
 const EPHEMERAL_DEV_SECRET = crypto.randomBytes(32).toString('hex');
+const DEV_SECRET_FILE = path.resolve(process.cwd(), 'data', '.secret');
+
+export function getRawSecret(): string {
+  const envSecret = getCleanEnv('AGENTVAULT_SECRET');
+  if (envSecret) {
+    if (process.env.NODE_ENV === 'production') {
+      const check = validateSecretQuality(envSecret);
+      if (!check.valid) {
+        throw new Error(`INSECURE_PRODUCTION_SECRET: ${check.reason}`);
+      }
+    }
+    return envSecret;
+  }
+
+  if (process.env.NODE_ENV === 'production') {
+    throw new Error(
+      'MISSING_AGENTVAULT_SECRET: AGENTVAULT_SECRET is required in production and must be at least 32 high-entropy characters.'
+    );
+  }
+
+  // Non-production local dev mode: persist key in data/.secret (0600)
+  try {
+    if (fs.existsSync(DEV_SECRET_FILE)) {
+      const persisted = fs.readFileSync(DEV_SECRET_FILE, 'utf8').trim();
+      if (persisted.length >= 32) {
+        return persisted;
+      }
+    }
+    const dataDir = path.dirname(DEV_SECRET_FILE);
+    if (!fs.existsSync(dataDir)) {
+      fs.mkdirSync(dataDir, { recursive: true });
+    }
+    const generated = crypto.randomBytes(32).toString('hex');
+    fs.writeFileSync(DEV_SECRET_FILE, generated, { mode: 0o600 });
+    console.warn(
+      '[AgentVault Dev] AGENTVAULT_SECRET is unset; generated random dev secret and persisted to data/.secret (file mode 0600).'
+    );
+    return generated;
+  } catch (_err) {
+    console.warn('[AgentVault Dev] Failed writing data/.secret, using in-memory ephemeral secret.');
+    return EPHEMERAL_DEV_SECRET;
+  }
+}
+
+export function deriveKey(purpose: string): Buffer {
+  const rawSecret = getRawSecret();
+  return Buffer.from(
+    crypto.hkdfSync(
+      'sha256',
+      Buffer.from(rawSecret, 'utf8'),
+      Buffer.alloc(0),
+      Buffer.from(`agentvault:${purpose}`, 'utf8'),
+      32
+    )
+  );
+}
 
 export function getSigningSecret(): string {
-  const configured = getCleanEnv('SESSION_SECRET');
-  if (configured.length >= 16) {
-    return configured;
-  }
-  const serviceRoleKey = getCleanEnv('SUPABASE_SERVICE_ROLE_KEY');
-  if (serviceRoleKey.length >= 16) {
-    const supabaseUrl = getCleanEnv('SUPABASE_URL') || 'local';
-    const derived = crypto.hkdfSync(
-      'sha256',
-      Buffer.from(serviceRoleKey, 'utf8'),
-      Buffer.from('agentvault-session', 'utf8'),
-      Buffer.from(supabaseUrl, 'utf8'),
-      32
-    );
-    return Buffer.from(derived).toString('hex');
-  }
-  return EPHEMERAL_DEV_SECRET;
+  return deriveKey('session-jwt').toString('hex');
 }
 
 export function getVaultMasterSecret(): string | null {
-  const configured = getCleanEnv('AGENTVAULT_VAULT_KEY');
-  if (configured.length >= 32) {
-    return configured;
-  }
-  if (process.env.NODE_ENV === 'production') {
+  try {
+    return deriveKey('vault-master').toString('hex');
+  } catch {
     return null;
   }
-  return `dev-vault:${getSigningSecret()}`;
 }
 
 export function assertVaultMasterSecret(): {
   masterSecret: string;
   mode: 'configured' | 'dev_fallback';
 } {
-  const configured = getCleanEnv('AGENTVAULT_VAULT_KEY');
-  if (configured.length >= 32) {
-    return { masterSecret: configured, mode: 'configured' };
+  const rawSecret = getRawSecret(); // Throws in production if missing/weak
+  return {
+    masterSecret: deriveKey('vault-master').toString('hex'),
+    mode: process.env.NODE_ENV === 'production' || getCleanEnv('AGENTVAULT_SECRET') ? 'configured' : 'dev_fallback',
+  };
+}
+
+export function getCronSecret(): string {
+  const explicit = getCleanEnv('CRON_SECRET');
+  if (explicit) {
+    return explicit;
   }
-  if (process.env.NODE_ENV === 'production') {
-    throw new Error(
-      'VAULT_KEY_MISSING_IN_PRODUCTION: AGENTVAULT_VAULT_KEY must be at least 32 characters when NODE_ENV=production.'
-    );
-  }
-  return { masterSecret: `dev-vault:${getSigningSecret()}`, mode: 'dev_fallback' };
+  return deriveKey('cron').toString('hex');
 }
 
 export function generateId(prefix: string): string {
@@ -88,7 +132,7 @@ export function generateAgentApiKey(): {
 
 export function hashAgentSecret(rawKey: string): string {
   return crypto
-    .createHmac('sha256', getSigningSecret())
+    .createHmac('sha256', deriveKey('agent-jwt'))
     .update(rawKey)
     .digest('hex');
 }
@@ -110,7 +154,11 @@ function base64UrlDecode(input: string): string {
   return Buffer.from(input, 'base64url').toString('utf8');
 }
 
-export function signJwt(payload: Record<string, unknown>, ttlSeconds: number): string {
+export function signJwt(
+  payload: Record<string, unknown>,
+  ttlSeconds: number,
+  purpose?: string
+): string {
   const now = Math.floor(Date.now() / 1000);
   const header = { alg: 'HS256', typ: 'JWT' };
   const fullPayload = {
@@ -121,8 +169,17 @@ export function signJwt(payload: Record<string, unknown>, ttlSeconds: number): s
   const headerEnc = base64UrlEncode(JSON.stringify(header));
   const payloadEnc = base64UrlEncode(JSON.stringify(fullPayload));
   const signingInput = `${headerEnc}.${payloadEnc}`;
+
+  const resolvedPurpose =
+    purpose ??
+    (payload.iss === 'agentvault'
+      ? 'agent-jwt'
+      : payload.iss === 'agentvault-google-state'
+        ? 'oauth-state'
+        : 'session-jwt');
+
   const sig = crypto
-    .createHmac('sha256', getSigningSecret())
+    .createHmac('sha256', deriveKey(resolvedPurpose))
     .update(signingInput)
     .digest('base64url');
   return `${signingInput}.${sig}`;
@@ -131,14 +188,24 @@ export function signJwt(payload: Record<string, unknown>, ttlSeconds: number): s
 export function verifyJwt<T extends Record<string, unknown>>(
   token: string,
   expectedIssuer: string,
-  expectedAudience?: string
+  expectedAudience?: string,
+  purpose?: string
 ): { valid: true; payload: T } | { valid: false; reason: 'INVALID' | 'EXPIRED' | 'AUDIENCE' } {
   const parts = token.split('.');
   if (parts.length !== 3) return { valid: false, reason: 'INVALID' };
   const [headerEnc, payloadEnc, sigEnc] = parts;
   const signingInput = `${headerEnc}.${payloadEnc}`;
+
+  const resolvedPurpose =
+    purpose ??
+    (expectedIssuer === 'agentvault'
+      ? 'agent-jwt'
+      : expectedIssuer === 'agentvault-google-state'
+        ? 'oauth-state'
+        : 'session-jwt');
+
   const expectedSig = crypto
-    .createHmac('sha256', getSigningSecret())
+    .createHmac('sha256', deriveKey(resolvedPurpose))
     .update(signingInput)
     .digest('base64url');
 
@@ -190,28 +257,29 @@ export function signOwnerToken(owner: AuthenticatedOwner, ttlSeconds = 60 * 60 *
       is_demo: Boolean(owner.is_demo),
       auth_provider: owner.auth_provider ?? 'password',
     },
-    ttlSeconds
+    ttlSeconds,
+    'session-jwt'
   );
 }
 
-export function signAgentToken(claims: Omit<AuthenticatedAgentClaims, 'iat' | 'exp' | 'iss' | 'aud'>, ttlSeconds = 900): string {
+export function signAgentToken(
+  claims: Omit<AuthenticatedAgentClaims, 'iat' | 'exp' | 'iss' | 'aud'>,
+  ttlSeconds = 900
+): string {
   return signJwt(
     {
       iss: 'agentvault',
       aud: 'agentvault-gateway',
       ...claims,
     },
-    ttlSeconds
+    ttlSeconds,
+    'agent-jwt'
   );
-}
-
-function deriveEncryptionKey(): Buffer {
-  return crypto.createHash('sha256').update(`agentvault-enc:${getSigningSecret()}`).digest();
 }
 
 export function encryptSecret(plaintext: string): string {
   const iv = crypto.randomBytes(12);
-  const cipher = crypto.createCipheriv('aes-256-gcm', deriveEncryptionKey(), iv);
+  const cipher = crypto.createCipheriv('aes-256-gcm', deriveKey('totp-encryption'), iv);
   const enc = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()]);
   const tag = cipher.getAuthTag();
   return `${iv.toString('base64url')}.${tag.toString('base64url')}.${enc.toString('base64url')}`;
@@ -226,20 +294,21 @@ export function decryptSecret(encoded: string): string {
   const iv = Buffer.from(ivEnc, 'base64url');
   const tag = Buffer.from(tagEnc, 'base64url');
   const data = Buffer.from(dataEnc, 'base64url');
-  const decipher = crypto.createDecipheriv('aes-256-gcm', deriveEncryptionKey(), iv);
+  const decipher = crypto.createDecipheriv('aes-256-gcm', deriveKey('totp-encryption'), iv);
   decipher.setAuthTag(tag);
   return Buffer.concat([decipher.update(data), decipher.final()]).toString('utf8');
 }
 
 export function deriveVaultItemKey(
-  masterSecret: string,
+  masterSecret: Buffer | string,
   itemId: string,
   ownerId: string,
-  keyVersion = 1
+  keyVersion = 2
 ): Buffer {
+  const secretBuf = Buffer.isBuffer(masterSecret) ? masterSecret : Buffer.from(masterSecret, 'utf8');
   const raw = crypto.hkdfSync(
     'sha256',
-    Buffer.from(masterSecret, 'utf8'),
+    secretBuf,
     Buffer.from(`${ownerId}:kv${keyVersion}`, 'utf8'),
     Buffer.from(`agentvault-vault:${itemId}:${ownerId}:v${keyVersion}`, 'utf8'),
     32
@@ -251,10 +320,10 @@ export function encryptVaultField(
   plaintext: string,
   itemId: string,
   ownerId: string,
-  keyVersion = 1
+  keyVersion = 2
 ): { ciphertext: string; nonce: string; tag: string; key_version: number } {
-  const { masterSecret } = assertVaultMasterSecret();
-  const key = deriveVaultItemKey(masterSecret, itemId, ownerId, keyVersion);
+  const masterKey = deriveKey('vault-master');
+  const key = deriveVaultItemKey(masterKey, itemId, ownerId, keyVersion);
   const nonce = crypto.randomBytes(12); // unique 96-bit nonce
   const aad = Buffer.from(`${itemId}:${ownerId}`, 'utf8');
   const cipher = crypto.createCipheriv('aes-256-gcm', key, nonce);
@@ -269,28 +338,84 @@ export function encryptVaultField(
   };
 }
 
+function decryptLegacyVaultField(
+  encrypted: { ciphertext: string; nonce: string; tag: string; key_version?: number },
+  itemId: string,
+  ownerId: string
+): string {
+  const legacyCandidates: Array<{ name: string; secret: string | Buffer }> = [];
+
+  // Legacy key 1: AGENTVAULT_VAULT_KEY (if present in environment for migration)
+  const legacyVaultKey = process.env.AGENTVAULT_VAULT_KEY;
+  if (legacyVaultKey) {
+    legacyCandidates.push({ name: 'AGENTVAULT_VAULT_KEY', secret: legacyVaultKey });
+  }
+
+  // Legacy key 2: dev-vault:${SESSION_SECRET} (if present in environment for migration)
+  const legacySessionSecret = process.env.SESSION_SECRET;
+  if (legacySessionSecret) {
+    legacyCandidates.push({ name: 'SESSION_SECRET', secret: `dev-vault:${legacySessionSecret}` });
+  }
+
+  // Legacy key 3: deriveKey('vault-master') with kv1
+  try {
+    legacyCandidates.push({ name: 'derived-vault-master', secret: deriveKey('vault-master') });
+  } catch {
+    // ignore
+  }
+
+  const nonce = Buffer.from(encrypted.nonce, 'base64url');
+  const tag = Buffer.from(encrypted.tag, 'base64url');
+  const data = Buffer.from(encrypted.ciphertext, 'base64url');
+  const aad = Buffer.from(`${itemId}:${ownerId}`, 'utf8');
+
+  for (const candidate of legacyCandidates) {
+    try {
+      const itemKey = deriveVaultItemKey(candidate.secret, itemId, ownerId, 1);
+      const decipher = crypto.createDecipheriv('aes-256-gcm', itemKey, nonce);
+      decipher.setAAD(aad);
+      decipher.setAuthTag(tag);
+      const plaintext = Buffer.concat([decipher.update(data), decipher.final()]).toString('utf8');
+      if (candidate.name !== 'derived-vault-master') {
+        console.warn(
+          `[AgentVault Deprecation] Decrypted legacy vault item ${itemId} using legacy ${candidate.name}. Lazy migration to AGENTVAULT_SECRET (key_version 2) active.`
+        );
+      }
+      return plaintext;
+    } catch {
+      // try next candidate
+    }
+  }
+
+  throw new Error(`VAULT_DECRYPT_FAILED: Unable to decrypt legacy vault item ${itemId} with available keys.`);
+}
+
 export function decryptVaultField(
   encrypted: { ciphertext: string; nonce: string; tag: string; key_version?: number },
   itemId: string,
   ownerId: string
 ): string {
-  const { masterSecret } = assertVaultMasterSecret();
   const keyVersion = encrypted.key_version ?? 1;
-  const key = deriveVaultItemKey(masterSecret, itemId, ownerId, keyVersion);
-  const nonce = Buffer.from(encrypted.nonce, 'base64url');
-  const tag = Buffer.from(encrypted.tag, 'base64url');
-  const data = Buffer.from(encrypted.ciphertext, 'base64url');
-  const aad = Buffer.from(`${itemId}:${ownerId}`, 'utf8');
-  const decipher = crypto.createDecipheriv('aes-256-gcm', key, nonce);
-  decipher.setAAD(aad);
-  decipher.setAuthTag(tag);
-  return Buffer.concat([decipher.update(data), decipher.final()]).toString('utf8');
+
+  if (keyVersion >= 2) {
+    const masterKey = deriveKey('vault-master');
+    const key = deriveVaultItemKey(masterKey, itemId, ownerId, keyVersion);
+    const nonce = Buffer.from(encrypted.nonce, 'base64url');
+    const tag = Buffer.from(encrypted.tag, 'base64url');
+    const data = Buffer.from(encrypted.ciphertext, 'base64url');
+    const aad = Buffer.from(`${itemId}:${ownerId}`, 'utf8');
+    const decipher = crypto.createDecipheriv('aes-256-gcm', key, nonce);
+    decipher.setAAD(aad);
+    decipher.setAuthTag(tag);
+    return Buffer.concat([decipher.update(data), decipher.final()]).toString('utf8');
+  }
+
+  return decryptLegacyVaultField(encrypted, itemId, ownerId);
 }
 
 export function computeLocalSecretHmac(plaintext: string): string {
-  const { masterSecret } = assertVaultMasterSecret();
   return crypto
-    .createHmac('sha256', masterSecret)
+    .createHmac('sha256', deriveKey('secret-reuse-hmac'))
     .update(`vault-reuse:${plaintext}`)
     .digest('hex');
 }
@@ -298,7 +423,7 @@ export function computeLocalSecretHmac(plaintext: string): string {
 export function hashOtpCode(code: string, salt?: string): string {
   const usedSalt = salt ?? crypto.randomBytes(12).toString('hex');
   const digest = crypto
-    .createHash('sha256')
+    .createHmac('sha256', deriveKey('otp-hmac'))
     .update(`${usedSalt}:${code.trim().toUpperCase()}`)
     .digest('hex');
   return `sha256:${usedSalt}:${digest}`;
@@ -309,16 +434,27 @@ export function verifyOtpCode(code: string, storedHash: string): boolean {
   const parts = storedHash.split(':');
   if (parts.length === 3 && parts[0] === 'sha256') {
     const [, salt, expectedHex] = parts;
-    const computed = crypto.createHash('sha256').update(`${salt}:${normalized}`).digest('hex');
-    const a = Buffer.from(computed, 'hex');
+    const computedHmac = crypto
+      .createHmac('sha256', deriveKey('otp-hmac'))
+      .update(`${salt}:${normalized}`)
+      .digest('hex');
+    const a = Buffer.from(computedHmac, 'hex');
     const b = Buffer.from(expectedHex, 'hex');
-    if (a.length !== b.length) return false;
-    return crypto.timingSafeEqual(a, b);
+    if (a.length === b.length && crypto.timingSafeEqual(a, b)) {
+      return true;
+    }
+    // Backward compatibility with legacy plain sha256 otp hash
+    const computedPlain = crypto.createHash('sha256').update(`${salt}:${normalized}`).digest('hex');
+    const aPlain = Buffer.from(computedPlain, 'hex');
+    if (aPlain.length === b.length && crypto.timingSafeEqual(aPlain, b)) {
+      return true;
+    }
+    return false;
   }
   if (parts.length === 2) {
     const [salt, expectedHex] = parts;
     const computed = crypto
-      .createHmac('sha256', getSigningSecret())
+      .createHmac('sha256', deriveKey('otp-hmac'))
       .update(`${salt}:${normalized}`)
       .digest('hex');
     const a = Buffer.from(computed, 'hex');
@@ -421,4 +557,49 @@ export function redactSecrets(input: unknown): unknown {
     return out;
   }
   return input;
+}
+
+export function runCryptoSelfTest(): void {
+  const purposes = [
+    'session-jwt',
+    'agent-jwt',
+    'oauth-state',
+    'otp-hmac',
+    'vault-master',
+    'totp-encryption',
+    'secret-reuse-hmac',
+    'audit-hmac',
+    'cron',
+  ];
+
+  // 1. Proof that different purposes yield different keys
+  const keys = new Map<string, string>();
+  for (const purpose of purposes) {
+    const key = deriveKey(purpose);
+    if (!Buffer.isBuffer(key) || key.length !== 32) {
+      throw new Error(`CRYPTO_SELF_TEST_FAILED: Purpose '${purpose}' did not produce a 32-byte key.`);
+    }
+    const hex = key.toString('hex');
+    if (keys.has(hex)) {
+      throw new Error(`CRYPTO_SELF_TEST_FAILED: Key collision between purposes '${purpose}' and '${keys.get(hex)}'.`);
+    }
+    keys.set(hex, purpose);
+  }
+
+  // 2. Encrypt/decrypt round-trip test (totp-encryption)
+  const testPlaintext = 'agentvault-crypto-self-test-round-trip-' + crypto.randomBytes(8).toString('hex');
+  const encrypted = encryptSecret(testPlaintext);
+  const decrypted = decryptSecret(encrypted);
+  if (decrypted !== testPlaintext) {
+    throw new Error('CRYPTO_SELF_TEST_FAILED: encryptSecret/decryptSecret round-trip mismatch.');
+  }
+
+  // 3. Vault encrypt/decrypt round-trip test (vault-master)
+  const testVaultItem = 'vlt_selftest';
+  const testOwner = 'usr_selftest';
+  const vaultEnc = encryptVaultField(testPlaintext, testVaultItem, testOwner, 2);
+  const vaultDec = decryptVaultField(vaultEnc, testVaultItem, testOwner);
+  if (vaultDec !== testPlaintext) {
+    throw new Error('CRYPTO_SELF_TEST_FAILED: encryptVaultField/decryptVaultField round-trip mismatch.');
+  }
 }

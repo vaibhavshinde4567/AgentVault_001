@@ -8,6 +8,8 @@ const KNOWN_PLACEHOLDER_PATTERNS = [
   /^CHANGEME$/i,
 ];
 
+const KNOWN_AGENTVAULT_ENV_VARS = new Set(['AGENTVAULT_SECRET', 'AGENTVAULT_SQLITE_PATH']);
+
 export function isPlaceholderEnvValue(raw: string | undefined | null): boolean {
   if (!raw) return false;
   const trimmed = raw.trim().replace(/^["']|["']$/g, '');
@@ -84,6 +86,44 @@ export function checkMinimumNodeVersion(): { ok: boolean; version: string; messa
   return { ok: true, version };
 }
 
+export function validateSecretQuality(secret: string): { valid: boolean; reason?: string } {
+  if (typeof secret !== 'string' || secret.trim().length < 32) {
+    return { valid: false, reason: 'AGENTVAULT_SECRET must be at least 32 characters long.' };
+  }
+
+  const trimmed = secret.trim();
+  const lower = trimmed.toLowerCase();
+  const placeholders = [
+    'replace_with',
+    'your_secret',
+    'change_me',
+    'agentvault_secret',
+    'placeholder',
+    'default',
+    'password',
+    '1234567890',
+  ];
+  for (const ph of placeholders) {
+    if (lower.includes(ph)) {
+      return { valid: false, reason: `AGENTVAULT_SECRET contains template placeholder "${ph}".` };
+    }
+  }
+
+  if (/^(.)\1{10,}$/.test(trimmed)) {
+    return { valid: false, reason: 'AGENTVAULT_SECRET has insufficient entropy (repeated characters).' };
+  }
+  if (/^(.{2,4})\1{6,}$/.test(trimmed)) {
+    return { valid: false, reason: 'AGENTVAULT_SECRET has insufficient entropy (repeated sequence).' };
+  }
+
+  const uniqueChars = new Set(trimmed.split('')).size;
+  if (uniqueChars < 8) {
+    return { valid: false, reason: 'AGENTVAULT_SECRET has insufficient entropy (too few unique characters).' };
+  }
+
+  return { valid: true };
+}
+
 export function validateRuntimeEnv(): RuntimeEnvValidation {
   const nodeCheck = checkMinimumNodeVersion();
   const isProduction = process.env.NODE_ENV === 'production';
@@ -94,11 +134,11 @@ export function validateRuntimeEnv(): RuntimeEnvValidation {
     fatalErrors.push(nodeCheck.message);
   }
 
+  // Check placeholder values across core vars
   for (const key of [
     'GEMINI_API_KEY',
     'APP_URL',
-    'SESSION_SECRET',
-    'AGENTVAULT_VAULT_KEY',
+    'AGENTVAULT_SECRET',
     'CRON_SECRET',
     'SUPABASE_URL',
     'SUPABASE_ANON_KEY',
@@ -109,41 +149,35 @@ export function validateRuntimeEnv(): RuntimeEnvValidation {
     }
   }
 
-  const sessionSecret = getCleanEnv('SESSION_SECRET');
-  const vaultSecret = getCleanEnv('AGENTVAULT_VAULT_KEY');
-  const hasServiceRoleFallback = Boolean(getCleanEnv('SUPABASE_SERVICE_ROLE_KEY'));
-  const strictProdEnv = getCleanEnv('AGENTVAULT_STRICT_PROD_ENV').toLowerCase() === 'true';
-
-  if (isProduction) {
-    if (!sessionSecret || sessionSecret.length < 32) {
-      if (strictProdEnv) {
-        fatalErrors.push(
-          'SESSION_SECRET is required in production when AGENTVAULT_STRICT_PROD_ENV=true and must be at least 32 characters.'
-        );
-      } else if (!hasServiceRoleFallback) {
-        warnings.push(
-          'SESSION_SECRET is unset or shorter than 32 characters in production; using an ephemeral per-instance random secret (sessions reset on restart). Set SESSION_SECRET in Secrets.'
-        );
-      } else {
-        warnings.push(
-          'SESSION_SECRET is unset or shorter than 32 characters in production; deriving deterministic signing key from SUPABASE_SERVICE_ROLE_KEY. Set SESSION_SECRET explicitly for key separation.'
-        );
-      }
-    }
-    if (!vaultSecret || vaultSecret.length < 32) {
+  // Warn on unknown AGENTVAULT_* variables
+  for (const key of Object.keys(process.env)) {
+    if (key.startsWith('AGENTVAULT_') && !KNOWN_AGENTVAULT_ENV_VARS.has(key)) {
       warnings.push(
-        'AGENTVAULT_VAULT_KEY is missing or shorter than 32 characters in production; Personal Vault encryption refuses to run until configured (fail-closed).'
+        `Unknown or deprecated variable "${key}". AgentVault uses AGENTVAULT_SECRET as its sole master secret.`
       );
     }
-  } else if (!sessionSecret || sessionSecret.length < 16) {
+  }
+
+  const agentVaultSecret = getCleanEnv('AGENTVAULT_SECRET');
+
+  if (isProduction) {
+    if (!agentVaultSecret) {
+      fatalErrors.push(
+        'AGENTVAULT_SECRET is missing in production. Set AGENTVAULT_SECRET to at least 32 high-entropy characters (generate with npm run gen-secret).'
+      );
+    } else {
+      const quality = validateSecretQuality(agentVaultSecret);
+      if (!quality.valid) {
+        fatalErrors.push(`${quality.reason} (fail-closed in production).`);
+      }
+    }
+  } else if (!agentVaultSecret) {
     warnings.push(
-      hasServiceRoleFallback
-        ? 'SESSION_SECRET is unset; using deterministic key derived from SUPABASE_SERVICE_ROLE_KEY.'
-        : 'SESSION_SECRET is unset; using an ephemeral per-boot dev secret (sessions reset on server restart).'
+      'AGENTVAULT_SECRET is unset in dev; using persistent dev secret from data/.secret (file mode 0600).'
     );
   }
 
-  const vaultConfigured = isProduction ? vaultSecret.length >= 32 : true;
+  const vaultConfigured = isProduction ? Boolean(agentVaultSecret && validateSecretQuality(agentVaultSecret).valid) : true;
 
   return {
     ok: fatalErrors.length === 0,

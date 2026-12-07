@@ -11,4 +11,4 @@
    - **Olostep**: Optional read-only connector (`web:search`, `web:scrape`) disabled safely when `OLOSTEP_API_KEY` is unset or daily quota is reached.
    - **Crustdata & Bitsbee Ops**: Deferred per Blueprint Stage 14 (no credits consumed, no approval bypass).
 6. **Audit Immutability**: Hash chaining (`previous_hash` -> `event_hash`) with full SHA-256 recomputation provides tamper evidence at the application database level (plus PostgreSQL `prevent_audit_mutation()` trigger in the Supabase migration), rather than cryptographic HSM immutability.
-
+7. **Windows Dev Fallback File Permissions**: In local development without `AGENTVAULT_SECRET`, `data/.secret` is written with mode `0600` on POSIX systems (Linux/macOS); Windows NTFS does not enforce POSIX permission bits, so production deployments on all OSes must provide `AGENTVAULT_SECRET` explicitly via environment or secret manager.

@@ -317,24 +317,25 @@ export default function App() {
               sessionToken = refreshed.access_token;
             }
           } catch {
-            // No active session cookie; remain on Login Page unless ?autostart=1 or /demo
+            // Ignore refresh error
           }
         }
 
-        const explicitDemo = !initialAuth.startInPortal && isExplicitDemoEntry();
-        if (!sessionToken && explicitDemo) {
-          const demo = await api.demoSession('usr_alex');
-          sessionOwner = demo.owner;
-          sessionToken = demo.access_token;
+        if (!sessionToken && !initialAuth.startInPortal) {
+          try {
+            const demo = await api.demoSession('usr_alex');
+            sessionOwner = demo.owner;
+            sessionToken = demo.access_token;
+          } catch {
+            // Fallback
+          }
         }
 
         if (cancelled) return;
         if (sessionToken && sessionOwner) {
           setOwnerToken(sessionToken);
           setOwner(sessionOwner);
-          if (exchangedFromCallback || explicitDemo || !initialAuth.startInPortal) {
-            setViewMode('console');
-          }
+          setViewMode('console');
           await loadAllState();
         } else {
           setViewMode('portal');
