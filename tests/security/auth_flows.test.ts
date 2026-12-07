@@ -352,8 +352,10 @@ test('Google OAuth reports honest unconfigured state and unconditionally rejects
     assert.equal(typeof caps.json.google_oauth_mode, 'string');
 
     // Missing state during direct code exchange must NEVER be bypassed
+    const prevAppUrl = process.env.APP_URL;
     const prevId = process.env.GOOGLE_OAUTH_CLIENT_ID;
     const prevSecret = process.env.GOOGLE_OAUTH_CLIENT_SECRET;
+    process.env.APP_URL = 'http://127.0.0.1:3000';
     process.env.GOOGLE_OAUTH_CLIENT_ID = 'test-client-id.apps.googleusercontent.com';
     process.env.GOOGLE_OAUTH_CLIENT_SECRET = 'test-client-secret';
     try {
@@ -369,7 +371,7 @@ test('Google OAuth reports honest unconfigured state and unconditionally rejects
       });
       assert.equal(tamperedState.status, 401);
 
-      // Direct Google OAuth URL embeds requested opener origin and nonce inside signed state
+      // Direct Google OAuth URL embeds requested canonical opener origin and nonce inside signed state
       const urlRes = await reqJson(
         srv.baseUrl,
         `/v1/auth/oauth/url?provider=google&opener_origin=${encodeURIComponent('http://127.0.0.1:3000')}`
@@ -382,6 +384,8 @@ test('Google OAuth reports honest unconfigured state and unconditionally rejects
       assert.equal(payloadJson.o, 'http://127.0.0.1:3000');
       assert.ok(typeof payloadJson.n === 'string' && String(payloadJson.n).length >= 16);
     } finally {
+      if (prevAppUrl === undefined) delete process.env.APP_URL;
+      else process.env.APP_URL = prevAppUrl;
       if (prevId === undefined) delete process.env.GOOGLE_OAUTH_CLIENT_ID;
       else process.env.GOOGLE_OAUTH_CLIENT_ID = prevId;
       if (prevSecret === undefined) delete process.env.GOOGLE_OAUTH_CLIENT_SECRET;

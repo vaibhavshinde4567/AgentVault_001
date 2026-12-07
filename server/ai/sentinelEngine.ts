@@ -13,6 +13,7 @@ import {
   runPlannerInteractionTurn,
 } from './interactionsClient.ts';
 import {
+  getGeminiPlannerModel,
   isGeminiConfigured,
   MAX_MODEL_TURNS,
   MAX_RUN_DURATION_MS,
@@ -497,7 +498,7 @@ async function executeSentinelLoop(
             detail: { error: msg },
             statusForEvent: isRate ? 'paused' : 'failed',
           });
-          markTerminal(isRate ? 'paused' : 'failed', msg, null, isRate ? PLANNER_MODEL : null);
+          markTerminal(isRate ? 'paused' : 'failed', msg, null, isRate ? getGeminiPlannerModel() : null);
           return;
         }
       } else if (err instanceof GeminiRateLimitError) {
@@ -509,7 +510,7 @@ async function executeSentinelLoop(
           detail: { error: err.message },
           statusForEvent: 'paused',
         });
-        markTerminal('paused', err.message, null, PLANNER_MODEL);
+        markTerminal('paused', err.message, null, getGeminiPlannerModel());
         return;
       } else if (err instanceof GeminiUnavailableError) {
         appendStep(db, {

@@ -1,61 +1,50 @@
 import 'dotenv/config';
+import fs from 'node:fs';
 import express from 'express';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import type { DatabaseSync } from 'node:sqlite';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createApiRouter } from './server/api/routes.ts';
 import { runCryptoSelfTest, verifyJwt } from './server/core/crypto.ts';
-import { validateRuntimeEnv } from './server/core/env.ts';
+import {
+  getEffectiveAppUrl,
+  getTrustProxySetting,
+  isAllowedOrigin,
+  validateRuntimeEnv,
+} from './server/core/env.ts';
+import {
+  createCorsAllowlistMiddleware,
+  createSecurityHeadersMiddleware,
+} from './server/core/securityHeaders.ts';
 import { getDb } from './server/db/database.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-async function startServer() {
-  const envCheck = validateRuntimeEnv();
-  for (const warning of envCheck.warnings) {
-    console.warn(`[AgentVault Config] ${warning}`);
-  }
-  if (!envCheck.ok) {
-    for (const err of envCheck.fatalErrors) {
-      console.error(`[AgentVault Startup Error] ${err}`);
-    }
-    process.exit(1);
-  }
-
-  try {
-    runCryptoSelfTest();
-  } catch (err) {
-    console.error(
-      `[AgentVault Startup Error] Crypto self-test failed: ${err instanceof Error ? err.message : String(err)}`
-    );
-    process.exit(1);
-  }
-
+export async function createServerApp(options: {
+  db?: DatabaseSync;
+  serveMode?: 'auto' | 'none';
+} = {}) {
   const app = express();
-  const PORT = process.env.PORT !== undefined && process.env.PORT !== '' ? Number(process.env.PORT) : 3000;
-  app.set('trust proxy', 1);
+  app.set('trust proxy', getTrustProxySetting());
 
   // Enforce bounded JSON body size (128KB) to prevent oversized payload abuse
   app.use(express.json({ limit: '128kb' }));
 
-  // Basic security headers (no X-Frame-Options so embedded workspace previews function cleanly)
-  app.use((_req, res, next) => {
-    res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
-    next();
-  });
+  // Security headers (strict CSP with per-request script nonce, HSTS in prod, COOP/CORP, Permissions-Policy, frame-ancestors)
+  app.use(createSecurityHeadersMiddleware());
 
-  // Sign-in & password recovery callback handler (uses verified opener origin + bidirectional ACK handshake)
+  // Explicit CORS allowlist (APP_URL + CORS_ALLOWED_ORIGINS, never wildcard '*')
+  app.use(createCorsAllowlistMiddleware());
+
+  // Sign-in & password recovery callback handler (uses canonical APP_URL + verified opener origin)
   app.get(['/auth/callback', '/auth/callback/'], (req, res) => {
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
     res.setHeader('Cache-Control', 'no-store');
 
+    const cspNonce = typeof res.locals.cspNonce === 'string' ? res.locals.cspNonce : '';
     const rawState = typeof req.query.state === 'string' ? req.query.state : '';
-    const hostHeader = req.get('host');
-    const requestProto = (req.get('x-forwarded-proto') || req.protocol || 'http').split(',')[0].trim();
-    const requestOrigin = hostHeader ? `${requestProto}://${hostHeader}` : '';
-
-    let trustedOpenerOrigin = requestOrigin;
+    let trustedOpenerOrigin = getEffectiveAppUrl();
     let stateNonce = '';
 
     if (rawState.startsWith('google.')) {
@@ -65,8 +54,8 @@ async function startServer() {
         'google'
       );
       if (verified.valid) {
-        if (typeof verified.payload.o === 'string' && /^https?:\/\/[^/\s?#]+$/i.test(verified.payload.o)) {
-          trustedOpenerOrigin = verified.payload.o;
+        if (typeof verified.payload.o === 'string' && isAllowedOrigin(verified.payload.o)) {
+          trustedOpenerOrigin = new URL(verified.payload.o).origin;
         }
         if (typeof verified.payload.n === 'string' && /^[a-zA-Z0-9_-]{8,64}$/.test(verified.payload.n)) {
           stateNonce = verified.payload.n;
@@ -74,26 +63,39 @@ async function startServer() {
       }
     }
 
+    const safeOriginLiteral = JSON.stringify(trustedOpenerOrigin).replace(/</g, '\\u003c');
+    const safeNonceLiteral = JSON.stringify(stateNonce).replace(/</g, '\\u003c');
+
     res.send(`<!doctype html>
 <html lang="en">
   <head>
     <meta charset="utf-8" />
     <title>AgentVault Sign-In</title>
+    <style nonce="${cspNonce}">
+      body { background:#060a13;color:#e2e8f0;font-family:system-ui,-apple-system,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:16px; }
+      .card { text-align:center;max-width:420px;width:100%;padding:24px;border:1px solid #1e293b;border-radius:8px;background:#0a101f; }
+      #status-title { margin:0 0 8px;font-weight:600;font-size:15px; }
+      #status-detail { margin:0;font-size:13px;color:#94a3b8;line-height:1.5; }
+      #error-box { display:none;margin-top:16px;padding:12px;border-radius:6px;background:rgba(136,19,55,0.45);border:1px solid rgba(244,63,94,0.45);color:#fecdd3;font-size:12px;line-height:1.5;text-align:left;word-break:break-word; }
+      #actions { display:none;margin-top:16px;gap:8px;justify-content:center;flex-wrap:wrap; }
+      #fallback-btn { display:none;padding:8px 14px;border-radius:6px;border:none;background:#2563eb;color:#ffffff;font-size:12px;font-weight:600;cursor:pointer; }
+      #close-btn { padding:8px 14px;border-radius:6px;border:1px solid #334155;background:#0f172a;color:#e2e8f0;font-size:12px;font-weight:500;cursor:pointer; }
+    </style>
   </head>
-  <body style="background:#060a13;color:#e2e8f0;font-family:system-ui,-apple-system,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:16px;">
-    <div style="text-align:center;max-width:420px;width:100%;padding:24px;border:1px solid #1e293b;border-radius:8px;background:#0a101f;">
-      <p id="status-title" style="margin:0 0 8px;font-weight:600;font-size:15px;">Completing AgentVault sign-in...</p>
-      <p id="status-detail" style="margin:0;font-size:13px;color:#94a3b8;line-height:1.5;">Verifying session with the main AgentVault window.</p>
-      <div id="error-box" style="display:none;margin-top:16px;padding:12px;border-radius:6px;background:rgba(136,19,55,0.45);border:1px solid rgba(244,63,94,0.45);color:#fecdd3;font-size:12px;line-height:1.5;text-align:left;word-break:break-word;"></div>
-      <div id="actions" style="display:none;margin-top:16px;gap:8px;justify-content:center;flex-wrap:wrap;">
-        <button id="fallback-btn" type="button" style="display:none;padding:8px 14px;border-radius:6px;border:none;background:#2563eb;color:#ffffff;font-size:12px;font-weight:600;cursor:pointer;">Continue Here</button>
-        <button id="close-btn" type="button" style="padding:8px 14px;border-radius:6px;border:1px solid #334155;background:#0f172a;color:#e2e8f0;font-size:12px;font-weight:500;cursor:pointer;">Close Window</button>
+  <body>
+    <div class="card">
+      <p id="status-title">Completing AgentVault sign-in...</p>
+      <p id="status-detail">Verifying session with the main AgentVault window.</p>
+      <div id="error-box"></div>
+      <div id="actions">
+        <button id="fallback-btn" type="button">Continue Here</button>
+        <button id="close-btn" type="button">Close Window</button>
       </div>
     </div>
-    <script>
+    <script nonce="${cspNonce}">
       (function () {
-        var TRUSTED_OPENER_ORIGIN = ${JSON.stringify(trustedOpenerOrigin)};
-        var STATE_NONCE = ${JSON.stringify(stateNonce)};
+        var TRUSTED_OPENER_ORIGIN = ${safeOriginLiteral};
+        var STATE_NONCE = ${safeNonceLiteral};
         var search = new URLSearchParams(window.location.search);
         var hash = new URLSearchParams((window.location.hash || '').replace(/^#/, ''));
         var stateVal = search.get('state') || hash.get('state') || null;
@@ -325,27 +327,80 @@ async function startServer() {
 </html>`);
   });
 
-  const db = getDb();
+  const db = options.db ?? getDb();
   app.use(createApiRouter(db));
 
-  if (process.env.NODE_ENV !== 'production') {
-    const { createServer: createViteServer } = await import('vite');
-    const vite = await createViteServer({
-      server: { middlewareMode: true },
-      appType: 'spa',
-    });
-    app.use(vite.middlewares);
-  } else {
-    const distDir = path.resolve(__dirname, 'dist');
-    app.use(express.static(distDir));
-    app.get('*', (_req, res) => {
-      res.sendFile(path.join(distDir, 'index.html'));
-    });
+  if (options.serveMode !== 'none') {
+    if (process.env.NODE_ENV !== 'production') {
+      const { createServer: createViteServer } = await import('vite');
+      const vite = await createViteServer({
+        server: { middlewareMode: true },
+        appType: 'custom',
+      });
+      app.locals.vite = vite;
+      app.use(vite.middlewares);
+      const rawHtml = fs.readFileSync(path.resolve(__dirname, 'index.html'), 'utf8');
+      app.use('*', async (req, res, next) => {
+        if (req.method !== 'GET' || req.path.startsWith('/api/') || req.path.startsWith('/v1/')) {
+          return next();
+        }
+        try {
+          let html = await vite.transformIndexHtml(req.originalUrl, rawHtml);
+          const nonce = typeof res.locals.cspNonce === 'string' ? res.locals.cspNonce : '';
+          if (nonce) {
+            html = html.replace(/<script(?![^>]*\bnonce=)([^>]*)>/gi, `<script nonce="${nonce}"$1>`);
+            html = html.replace(/<style(?![^>]*\bnonce=)([^>]*)>/gi, `<style nonce="${nonce}"$1>`);
+          }
+          res.status(200).set({ 'Content-Type': 'text/html; charset=utf-8' }).end(html);
+        } catch (err) {
+          next(err);
+        }
+      });
+    } else {
+      const distDir = path.resolve(__dirname, 'dist');
+      app.use(express.static(distDir));
+      app.get('*', (_req, res) => {
+        res.sendFile(path.join(distDir, 'index.html'));
+      });
+    }
   }
+
+  return app;
+}
+
+export async function startServer() {
+  const envCheck = validateRuntimeEnv();
+  for (const warning of envCheck.warnings) {
+    console.warn(`[AgentVault Config] ${warning}`);
+  }
+  if (!envCheck.ok) {
+    for (const err of envCheck.fatalErrors) {
+      console.error(`[AgentVault Startup Error] ${err}`);
+    }
+    process.exit(1);
+  }
+
+  try {
+    runCryptoSelfTest();
+  } catch (err) {
+    console.error(
+      `[AgentVault Startup Error] Crypto self-test failed: ${err instanceof Error ? err.message : String(err)}`
+    );
+    process.exit(1);
+  }
+
+  const PORT = process.env.PORT !== undefined && process.env.PORT !== '' ? Number(process.env.PORT) : 3000;
+  const app = await createServerApp({ serveMode: 'auto' });
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`AgentVault Runtime Gateway & Console listening on http://localhost:${PORT}`);
   });
 }
 
-startServer();
+const isEntrypoint =
+  typeof process.argv[1] === 'string' &&
+  pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url;
+
+if (isEntrypoint) {
+  startServer();
+}

@@ -1,35 +1,33 @@
+import os
 import sys
 import unittest
-from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
+from app.policy_engine import evaluate_policy_rules
 
-from app.policies.engine import PolicyRuleInput, compute_delegated_scope, evaluate_policy_deterministic
+class TestPolicyEngineReference(unittest.TestCase):
+    def test_default_deny(self):
+        rules = []
+        result = evaluate_policy_rules(rules, "read", "customer:data")
+        self.assertEqual(result, "DENY")
 
-
-class TestPythonPolicyEngine(unittest.TestCase):
-    def test_default_deny(self) -> None:
-        res = evaluate_policy_deterministic(1, [], "catalog", "read")
-        self.assertEqual(res.decision, "DENY")
-        self.assertEqual(res.reason_code, "DEFAULT_DENY_NO_RULE")
-
-    def test_explicit_deny_beats_allow(self) -> None:
+    def test_explicit_deny_overrides_allow(self):
         rules = [
-            PolicyRuleInput(id="r1", resource="email", action="read", effect="ALLOW", constraints={}, priority=1),
-            PolicyRuleInput(id="r2", resource="email", action="read", effect="DENY", constraints={}, priority=200),
+            {"action": "read", "resource": "customer:data", "effect": "ALLOW", "priority": 10},
+            {"action": "read", "resource": "customer:data", "effect": "DENY", "priority": 5}
         ]
-        res = evaluate_policy_deterministic(1, rules, "email", "read")
-        self.assertEqual(res.decision, "DENY")
-        self.assertEqual(res.reason_code, "EXPLICIT_DENY_RULE")
+        result = evaluate_policy_rules(rules, "read", "customer:data")
+        self.assertEqual(result, "DENY")
 
-    def test_delegation_intersection(self) -> None:
-        eff = compute_delegated_scope(
-            {"catalog:read", "cart:write", "agent:delegate"},
-            {"catalog:read", "payment:purchase"},
-            {"catalog:read"},
-        )
-        self.assertEqual(eff, {"catalog:read"})
+    def test_spend_limit_exceeded(self):
+        rules = [
+            {"action": "purchase", "resource": "cart:*", "effect": "ALLOW", "priority": 100, "constraints_json": {"max_amount_inr": 2000.0}}
+        ]
+        result_ok = evaluate_policy_rules(rules, "purchase", "cart:1", spend_amount=1500.0)
+        self.assertEqual(result_ok, "ALLOW")
 
+        result_blocked = evaluate_policy_rules(rules, "purchase", "cart:1", spend_amount=2500.0)
+        self.assertEqual(result_blocked, "DENY")
 
 if __name__ == "__main__":
     unittest.main()

@@ -446,6 +446,11 @@ export interface GeminiRuntimeStatus {
   planner_model: string;
   reader_model: string;
   reader_fallback_model: string;
+  thinking_level?: string;
+  runtime_mode?: 'unconfigured' | 'live' | 'deterministic_fallback';
+  active_model?: string | null;
+  fallback_reason?: string | null;
+  last_error?: string | null;
   label: string;
 }
 

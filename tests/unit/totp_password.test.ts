@@ -10,12 +10,18 @@ import {
   generateTotpToken,
   verifyTotpToken,
 } from '../../server/core/totp';
+import crypto from 'node:crypto';
 import {
   decryptSecret,
   encryptSecret,
+  getPasswordHashConcurrencyStats,
   hashOtpCode,
+  hashPasswordAsync,
+  needsPasswordRehash,
+  PASSWORD_HASH_MAX_CONCURRENCY,
   validatePasswordPolicy,
   verifyOtpCode,
+  verifyPasswordAsync,
 } from '../../server/core/crypto';
 import { evaluatePasswordStrength } from '../../src/utils/passwordStrength';
 
@@ -89,4 +95,35 @@ test('Server and client password strength validators enforce identical security 
   assert.equal(srv.valid, true);
   assert.equal(cli.valid, true);
   assert.equal(srv.label, cli.label);
+});
+
+test('Async versioned scrypt hashing supports legacy verification, rehash detection, and concurrency bounding', async () => {
+  const password = 'AgentVault#AsyncScrypt2026!';
+  const v2Hash = await hashPasswordAsync(password);
+  assert.match(v2Hash, /^scrypt\$v2\$N=16384,r=8,p=1\$[0-9a-f]+\$[0-9a-f]{64}$/);
+  assert.equal(await verifyPasswordAsync(password, v2Hash), true);
+  assert.equal(await verifyPasswordAsync('WrongPassword!2026', v2Hash), false);
+  assert.equal(needsPasswordRehash(v2Hash), false);
+
+  // Legacy salt:hex format must keep verifying and trigger transparent rehash
+  const legacySalt = crypto.randomBytes(16).toString('hex');
+  const legacyDerived = crypto.scryptSync(password, legacySalt, 32).toString('hex');
+  const legacyHash = `${legacySalt}:${legacyDerived}`;
+  assert.equal(await verifyPasswordAsync(password, legacyHash), true);
+  assert.equal(needsPasswordRehash(legacyHash), true);
+
+  // Older cost parameters (N=1024) verify cleanly and trigger upgrade to N=16384
+  const lowCostHash = await hashPasswordAsync(password, { N: 1024, r: 8, p: 1 });
+  assert.match(lowCostHash, /^scrypt\$v2\$N=1024,r=8,p=1\$/);
+  assert.equal(await verifyPasswordAsync(password, lowCostHash), true);
+  assert.equal(needsPasswordRehash(lowCostHash), true);
+
+  // Concurrency flood must stay bounded by PASSWORD_HASH_MAX_CONCURRENCY
+  await Promise.all(
+    Array.from({ length: 20 }, (_, i) => hashPasswordAsync(`${password}_${i}`, { N: 1024, r: 8, p: 1 }))
+  );
+  const stats = getPasswordHashConcurrencyStats();
+  assert.equal(stats.active, 0);
+  assert.equal(stats.queued, 0);
+  assert.ok(stats.peakActive <= PASSWORD_HASH_MAX_CONCURRENCY);
 });

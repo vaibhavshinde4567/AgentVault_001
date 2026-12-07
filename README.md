@@ -137,17 +137,21 @@ Edit `.env` with the values you want to enable. Keep all credentials server-side
 | Variable | Purpose |
 |---|---|
 | `PORT` | Listening port for the Express and Vite server; defaults to `3000`. |
+| `TRUST_PROXY` | Express `trust proxy` setting (`false` by default, or `true`, hop count like `1`, `loopback`, or CIDRs). |
+| `CORS_ALLOWED_ORIGINS` | Comma-separated list of additional explicit browser origins allowed by CORS and origin checks. |
+| `CSP_FRAME_ANCESTORS` | Content-Security-Policy `frame-ancestors` allowlist (defaults to `'self'`). |
 | `APP_URL` | Canonical public origin used to construct OAuth and password-reset callback URLs. |
-| `SESSION_SECRET` | HMAC-SHA256 signing secret for owner sessions, agent tokens, OAuth state, and OTP hashes. Recommended length is at least 32 characters. |
-| `AGENTVAULT_STRICT_PROD_ENV` | Set to `true` to make weak or missing `SESSION_SECRET` configuration fatal in production. |
-| `AGENTVAULT_VAULT_KEY` | Master server secret used to derive per-record HKDF-SHA256 keys for AES-256-GCM vault encryption. Use at least 32 characters in production. |
-| `CRON_SECRET` | Shared secret protecting scheduled patrol requests sent through the cron endpoint. |
+| `AGENTVAULT_SECRET` | Master server secret (`>= 32` high-entropy chars; generate with `npm run gen-secret`). HKDF-SHA256 derives isolated subkeys for sessions, agent JWTs, OAuth state, OTP HMACs, vault master encryption, TOTP encryption, reuse HMAC, audit HMAC, and cron. Required in production; in dev, persists a random secret in `data/.secret` (`0600` on POSIX) if unset. |
+| `CRON_SECRET` | Optional shared secret protecting scheduled patrol requests (`deriveKey('cron')` from `AGENTVAULT_SECRET` when unset). |
 | `AGENTVAULT_SQLITE_PATH` | Filesystem path for the local SQLite database and test runtime; defaults to `./data/agentvault.db`. |
 | `SUPABASE_URL` | Supabase project API URL for PostgreSQL persistence and Auth. |
 | `SUPABASE_ANON_KEY` | Supabase public/anonymous API key for client-facing Supabase operations. |
 | `SUPABASE_SERVICE_ROLE_KEY` | Server-only Supabase service-role key used for privileged backend operations; never expose it to the browser. |
 | `SUPABASE_DB_URL` | Direct PostgreSQL connection URL used by setup scripts and the Supabase database integration. |
 | `GEMINI_API_KEY` | Server-side API key for Gemini-backed Sentinel and assistant features. The application uses deterministic behavior when unavailable. |
+| `GEMINI_PLANNER_MODEL` | Optional override for the Sentinel/ShopBot planner model ID (defaults to `gemini-4-hydrogen`). |
+| `GEMINI_READER_MODEL` | Optional override for the isolated untrusted-text reader model ID (defaults to `gemini-3.1-flash-lite`). |
+| `GEMINI_READER_FALLBACK_MODEL` | Optional fallback model ID used when the primary reader or planner model returns 404/rate-limit errors (defaults to `gemini-4-hydrogen`). |
 | `GOOGLE_OAUTH_CLIENT_ID` | Direct Google OAuth application client ID. |
 | `GOOGLE_OAUTH_CLIENT_SECRET` | Direct Google OAuth application client secret. |
 | `GITHUB_OAUTH_CLIENT_ID` | Direct GitHub OAuth application client ID. |
@@ -170,15 +174,14 @@ Edit `.env` with the values you want to enable. Keep all credentials server-side
 ### Optional Supabase setup
 
 1. Create a Supabase project and add `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, and `SUPABASE_DB_URL` to `.env`.
-2. Apply migrations `0001` through `0006` in order. You can run `node scripts/setup-supabase.mjs` (requires `psql`) or execute the SQL files in `supabase/migrations/` with the Supabase SQL Editor.
+2. Apply all sorted SQL files in `supabase/migrations/` in order (`0001_agentvault_schema_and_rls.sql` through `0006_sentinel_real_agent_and_demobank.sql`, plus any later migrations). Run `node scripts/setup-supabase.mjs` (requires `psql`; discovers migrations automatically by filename and verifies expected `public` tables afterward) or execute each file in order in the Supabase SQL Editor.
 3. Configure the Supabase Auth site URL and redirect URL for your app origin, then run `npm run dev`.
 
 ## Security Model
 
 - **Gateway:** Default-deny decisions, explicit-deny precedence, expiry checks, delegation scope intersection, payload-hash-bound approvals, and fail-closed behavior on database errors.
 - **Vault encryption:** Per-record HKDF-SHA256 key derivation and AES-256-GCM with fresh 96-bit nonces. Associated data binds the encrypted item to its item and owner IDs. Encryption is server-side envelope encryption, not client-side zero-knowledge encryption.
-- **Session signing:** `SESSION_SECRET` is the canonical signing secret. In production, a missing or weak secret is fatal only when `AGENTVAULT_STRICT_PROD_ENV=true`; otherwise the server warns and uses an ephemeral or Supabase-service-role-derived fallback. Set a strong secret explicitly in production.
-- **Vault key:** `AGENTVAULT_VAULT_KEY` must be at least 32 characters for production vault operations; otherwise those operations refuse to run.
+- **Master Secret & Subkey Isolation:** `AGENTVAULT_SECRET` is the sole master secret. HKDF-SHA256 derives isolated 32-byte keys per purpose (`session-jwt`, `agent-jwt`, `oauth-state`, `otp-hmac`, `vault-master`, `totp-encryption`, `secret-reuse-hmac`, `audit-hmac`, `cron`). In production (`NODE_ENV=production`), missing or weak `AGENTVAULT_SECRET` fails closed at startup; in dev, a persistent random secret is generated in `data/.secret`.
 - **Audit:** Security decisions are appended to a SHA-256 hash-chained ledger, which can be checked through the audit verification endpoint.
 
 ## Testing
@@ -196,8 +199,7 @@ npm run build   # Production frontend build
 | Node version error | Install Node.js `>= 22.18.0`; `node:sqlite` and native TypeScript execution require it. |
 | `npm` is not recognized | Reinstall Node.js, ensure its installer added it to PATH, then open a fresh terminal. |
 | Port 3000 is already in use | Stop the other process or set another `PORT` in `.env`. |
-| Production session configuration warning | Set a strong `SESSION_SECRET`. A weak value is fatal only when `AGENTVAULT_STRICT_PROD_ENV=true`. |
-| Vault operations unavailable in production | Configure `AGENTVAULT_VAULT_KEY` with at least 32 characters. |
+| Production startup exits with `AGENTVAULT_SECRET` error | Run `npm run gen-secret` and set `AGENTVAULT_SECRET` to a high-entropy value (`>= 32` characters) in `.env` or your secret manager. |
 | Local OTP or reset link not visible | Check the development mail sink or server logs; the sink is disabled in production. |
 | Google Sign-In unavailable | Configure direct Google OAuth credentials or enable Google in Supabase Auth and set the matching callback URLs. |
 

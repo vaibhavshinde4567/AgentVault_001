@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
@@ -5,6 +6,7 @@ import express from 'express';
 import { createDatabase, seedDatabaseIfEmpty } from '../../server/db/database';
 import { createApiRouter } from '../../server/api/routes';
 import { generateTotpToken } from '../../server/core/totp';
+import { hashPasswordAsync, needsPasswordRehash, verifyPasswordAsync } from '../../server/core/crypto';
 
 async function startTestServer() {
   const db = createDatabase(':memory:');
@@ -613,6 +615,137 @@ test('Direct Google Sign-In issues HMAC-signed state, rejects tampered state, an
     else delete process.env.AGENTVAULT_GOOGLE_TOKEN_URL;
     if (prevUserinfoUrl !== undefined) process.env.AGENTVAULT_GOOGLE_USERINFO_URL = prevUserinfoUrl;
     else delete process.env.AGENTVAULT_GOOGLE_USERINFO_URL;
+  }
+});
+
+test('Login verifies legacy and outdated password hashes and transparently rehashes to current scrypt v2 params', async () => {
+  const srv = await startTestServer();
+  try {
+    const email = 'rehash.owner@acme.io';
+    const password = 'Rehash#OwnerPass2026!';
+    const reg = await reqJson(srv.baseUrl, '/v1/auth/register', {
+      method: 'POST',
+      body: { email, display_name: 'Rehash Owner', password },
+    });
+    assert.equal(reg.status, 201);
+
+    // Downgrade stored password_hash to legacy <salt>:<hex> format
+    const salt = crypto.randomBytes(16).toString('hex');
+    const legacyHash = `${salt}:${crypto.scryptSync(password, salt, 32).toString('hex')}`;
+    srv.db.prepare('UPDATE users SET password_hash = ? WHERE LOWER(email) = LOWER(?)').run(legacyHash, email);
+
+    const login1 = await reqJson(srv.baseUrl, '/v1/auth/login', {
+      method: 'POST',
+      body: { email, password },
+    });
+    assert.equal(login1.status, 200);
+
+    const row1 = srv.db
+      .prepare('SELECT password_hash FROM users WHERE LOWER(email) = LOWER(?)')
+      .get(email) as { password_hash: string };
+    assert.match(row1.password_hash, /^scrypt\$v2\$N=16384,r=8,p=1\$/);
+    assert.equal(needsPasswordRehash(row1.password_hash), false);
+    assert.equal(await verifyPasswordAsync(password, row1.password_hash), true);
+
+    // Also test upgrading from outdated v2 cost params (N=1024 -> N=16384)
+    const oldCostHash = await hashPasswordAsync(password, { N: 1024, r: 8, p: 1 });
+    srv.db.prepare('UPDATE users SET password_hash = ? WHERE LOWER(email) = LOWER(?)').run(oldCostHash, email);
+
+    const login2 = await reqJson(srv.baseUrl, '/v1/auth/login', {
+      method: 'POST',
+      body: { email, password },
+    });
+    assert.equal(login2.status, 200);
+
+    const row2 = srv.db
+      .prepare('SELECT password_hash FROM users WHERE LOWER(email) = LOWER(?)')
+      .get(email) as { password_hash: string };
+    assert.match(row2.password_hash, /^scrypt\$v2\$N=16384,r=8,p=1\$/);
+    assert.equal(needsPasswordRehash(row2.password_hash), false);
+  } finally {
+    await srv.close();
+  }
+});
+
+test('Spoofed Host / X-Forwarded-Host / X-Forwarded-Proto headers never override canonical APP_URL', async () => {
+  const { createServerApp } = await import('../../server');
+  const { getEffectiveAppUrl, getTrustProxySetting } = await import('../../server/core/env');
+
+  const prevAppUrl = process.env.APP_URL;
+  const prevTrustProxy = process.env.TRUST_PROXY;
+  const prevGoogleId = process.env.GOOGLE_OAUTH_CLIENT_ID;
+  const prevGoogleSecret = process.env.GOOGLE_OAUTH_CLIENT_SECRET;
+
+  process.env.APP_URL = 'https://vault.example.com';
+  process.env.TRUST_PROXY = 'false';
+  process.env.GOOGLE_OAUTH_CLIENT_ID = 'test-client.apps.googleusercontent.com';
+  process.env.GOOGLE_OAUTH_CLIENT_SECRET = 'test-client-secret';
+
+  const db = createDatabase(':memory:');
+  seedDatabaseIfEmpty(db);
+  const app = await createServerApp({ db, serveMode: 'none' });
+  const srv = http.createServer(app);
+  await new Promise<void>((resolve) => srv.listen(0, '127.0.0.1', () => resolve()));
+  const addr = srv.address();
+  if (!addr || typeof addr === 'string') throw new Error('Failed to bind ephemeral port');
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+  try {
+    assert.equal(getEffectiveAppUrl('https://evil.attacker.example'), 'https://vault.example.com');
+    assert.equal(getTrustProxySetting(), false);
+    process.env.TRUST_PROXY = '1';
+    assert.equal(getTrustProxySetting(), 1);
+    process.env.TRUST_PROXY = 'loopback';
+    assert.equal(getTrustProxySetting(), 'loopback');
+    process.env.TRUST_PROXY = 'true';
+    assert.equal(getTrustProxySetting(), true);
+
+    const spoofHeaders = {
+      Host: 'evil.attacker.example',
+      'X-Forwarded-Host': 'evil.attacker.example',
+      'X-Forwarded-Proto': 'http',
+    };
+
+    // 1. /auth/callback HTML must embed canonical APP_URL, never the spoofed Host header
+    const cbResp = await fetch(`${baseUrl}/auth/callback`, { headers: spoofHeaders });
+    assert.equal(cbResp.status, 200);
+    const cbHtml = await cbResp.text();
+    assert.ok(cbHtml.includes('var TRUSTED_OPENER_ORIGIN = "https://vault.example.com";'));
+    assert.equal(cbHtml.includes('evil.attacker.example'), false);
+
+    // 2. /v1/auth/capabilities must return canonical APP_URL callback URLs
+    const capResp = await fetch(`${baseUrl}/v1/auth/capabilities`, { headers: spoofHeaders });
+    assert.equal(capResp.status, 200);
+    const capJson = (await capResp.json()) as { app_url: string; callback_urls: { app_oauth_callback: string } };
+    assert.equal(capJson.app_url, 'https://vault.example.com');
+    assert.equal(capJson.callback_urls.app_oauth_callback, 'https://vault.example.com/auth/callback');
+
+    // 3. /v1/auth/oauth/url must reject spoofed opener_origin and Host, embedding canonical APP_URL in signed state
+    const oauthResp = await fetch(
+      `${baseUrl}/v1/auth/oauth/url?provider=google&opener_origin=${encodeURIComponent('https://evil.attacker.example')}`,
+      { headers: spoofHeaders }
+    );
+    assert.equal(oauthResp.status, 200);
+    const oauthJson = (await oauthResp.json()) as { url: string; callback_url: string };
+    assert.equal(oauthJson.callback_url, 'https://vault.example.com/auth/callback');
+    const authUrl = new URL(oauthJson.url);
+    const state = authUrl.searchParams.get('state') || '';
+    const payload = JSON.parse(
+      Buffer.from(state.slice('google.'.length).split('.')[1], 'base64url').toString('utf8')
+    ) as { o?: string; r?: string };
+    assert.equal(payload.o, 'https://vault.example.com');
+    assert.equal(payload.r, 'https://vault.example.com/auth/callback');
+  } finally {
+    await new Promise<void>((resolve) => srv.close(() => resolve()));
+    db.close();
+    if (prevAppUrl !== undefined) process.env.APP_URL = prevAppUrl;
+    else delete process.env.APP_URL;
+    if (prevTrustProxy !== undefined) process.env.TRUST_PROXY = prevTrustProxy;
+    else delete process.env.TRUST_PROXY;
+    if (prevGoogleId !== undefined) process.env.GOOGLE_OAUTH_CLIENT_ID = prevGoogleId;
+    else delete process.env.GOOGLE_OAUTH_CLIENT_ID;
+    if (prevGoogleSecret !== undefined) process.env.GOOGLE_OAUTH_CLIENT_SECRET = prevGoogleSecret;
+    else delete process.env.GOOGLE_OAUTH_CLIENT_SECRET;
   }
 });
 

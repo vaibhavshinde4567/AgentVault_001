@@ -1074,14 +1074,27 @@ export function SettingsView({
           <div className="bg-[#070B14] border border-slate-800 rounded-md p-4 space-y-2 min-w-0">
             <div className="flex items-center justify-between gap-2">
               <span className="text-slate-400">Gemini Interactions Runtime</span>
-              <StatusLabel value={geminiStatus?.configured ? 'OPERATIONAL' : 'AI UNAVAILABLE'} />
+              <StatusLabel
+                value={
+                  !geminiStatus?.configured
+                    ? 'AI UNAVAILABLE'
+                    : geminiStatus.runtime_mode === 'deterministic_fallback'
+                      ? 'DETERMINISTIC FALLBACK'
+                      : 'OPERATIONAL'
+                }
+              />
             </div>
             <div className="font-mono text-cyan-300 break-words">
-              Planner: {geminiStatus?.planner_model ?? 'gemini-4-hydrogen'} · Reader: {geminiStatus?.reader_model ?? 'gemini-3.5-flash-lite'}
+              Planner: {geminiStatus?.planner_model ?? 'Unconfigured'} · Reader: {geminiStatus?.reader_model ?? 'Unconfigured'}
             </div>
             <div className="font-mono text-[11px] text-slate-400">
-              Fallback reader: {geminiStatus?.reader_fallback_model ?? 'gemini-3.1-flash-lite'} · Status: {geminiStatus?.label ?? 'Checking...'}
+              Fallback reader: {geminiStatus?.reader_fallback_model ?? 'Unconfigured'} · Status: {geminiStatus?.label ?? 'Checking...'}
             </div>
+            {geminiStatus?.fallback_reason && (
+              <div className="text-[11px] text-amber-300 break-words">
+                Fallback reason: {geminiStatus.fallback_reason}
+              </div>
+            )}
             <div className="font-mono text-[11px] text-emerald-400">
               Audit Chain:{' '}
               {healthReport

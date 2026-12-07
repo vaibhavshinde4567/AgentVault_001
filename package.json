@@ -12,7 +12,8 @@
     "build": "vite build",
     "preview": "vite preview",
     "gen-secret": "tsx scripts/gen-secret.ts",
-    "test": "tsx --test tests/unit/single_secret.test.ts tests/unit/policy_delegation.test.ts tests/unit/totp_password.test.ts tests/unit/sentinel_safety.test.ts tests/security/auth_security.test.ts tests/security/auth_flows.test.ts tests/security/gateway_security.test.ts tests/security/monitoring_ux.test.ts tests/security/security_regression.test.ts tests/security/vault_and_protection.test.ts tests/security/integrations_contract.test.ts tests/security/sentinel_e2e.test.ts",
+    "check:env": "tsx scripts/check-env-docs.ts",
+    "test": "tsx --test tests/unit/single_secret.test.ts tests/unit/setup_supabase.test.ts tests/unit/rate_limiter.test.ts tests/unit/gemini_model_config.test.ts tests/unit/env_check.test.ts tests/unit/policy_delegation.test.ts tests/unit/totp_password.test.ts tests/unit/sentinel_safety.test.ts tests/security/security_headers.test.ts tests/security/auth_security.test.ts tests/security/auth_flows.test.ts tests/security/gateway_security.test.ts tests/security/monitoring_ux.test.ts tests/security/security_regression.test.ts tests/security/vault_and_protection.test.ts tests/security/integrations_contract.test.ts tests/security/sentinel_e2e.test.ts tests/unit/snapshots.test.ts",
     "clean": "node -e \"const fs=require('fs');for(const p of ['dist','server.js'])fs.rmSync(p,{recursive:true,force:true})\"",
     "lint": "tsc --noEmit"
   },

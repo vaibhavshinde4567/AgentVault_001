@@ -43,7 +43,7 @@ test('Gemini runtime status reports canonical models and honest AI unavailable w
     assert.equal(unconf.configured, false);
     assert.equal(unconf.label, 'AI unavailable');
     assert.equal(unconf.planner_model, 'gemini-4-hydrogen');
-    assert.equal(unconf.reader_model, 'gemini-3.5-flash-lite');
+    assert.equal(unconf.reader_model, 'gemini-3.1-flash-lite');
 
     process.env.GEMINI_API_KEY = 'AIzaSyDummyKeyForStatusUnitCheckOnly123456';
     const conf = getGeminiRuntimeStatus();

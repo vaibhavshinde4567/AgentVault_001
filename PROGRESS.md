@@ -44,21 +44,21 @@
 - [ ] Verify real GitHub Actions `macos-latest` and `windows-latest` runners after push (NOT VERIFIED locally — awaiting GitHub Actions push result)
 
 ### Phase 2: Fix Every Confirmed Defect
-- [ ] 2.1 Purge stale references to `AGENTVAULT_JWT_SECRET` and `AGENTVAULT_VAULT_SECRET`
-- [ ] 2.2 Supabase migrations discovery: dynamic sorted runner including `0006` migration
-- [ ] 2.3 Password hashing: async scrypt/argon2id with versioned parameters & concurrency limit
-- [ ] 2.4 Host-header trust: canonical `APP_URL` and explicit `trust proxy` setting
-- [ ] 2.5 Security headers: strict CSP, HSTS, frame-ancestors, Permissions-Policy, COOP, CORP, CORS
-- [ ] 2.6 Rate limiting: persistent database-backed rate limiter across restarts
+- [x] 2.1 Purge stale references to `AGENTVAULT_JWT_SECRET` and `AGENTVAULT_VAULT_SECRET` (2026-12-07; verified 0 hits in repo for `AGENTVAULT_JWT_SECRET`/`AGENTVAULT_VAULT_SECRET`; removed reverted `SESSION_SECRET`/`AGENTVAULT_VAULT_KEY`/`AGENTVAULT_STRICT_PROD_ENV` references in `README.md`; only `server/core/crypto.ts:348-357` and `tests/unit/single_secret.test.ts` retain `AGENTVAULT_VAULT_KEY`/`SESSION_SECRET` for legacy key_version 1 migration)
+- [x] 2.2 Supabase migrations discovery: dynamic sorted runner including `0006` migration (2026-12-07; `scripts/setup-supabase.mjs` discovers all sorted `*.sql` migrations, extracts expected tables, verifies via `psql`, tested in `tests/unit/setup_supabase.test.ts`; live Supabase execution NOT VERIFIED locally without live DB)
+- [x] 2.3 Password hashing: async scrypt/argon2id with versioned parameters & concurrency limit (2026-12-07; switched runtime password hashing/verification to async `crypto.scrypt` with `scrypt$v2$N=16384,r=8,p=1$salt$hash`, concurrency limit `PASSWORD_HASH_MAX_CONCURRENCY = 8`, legacy `salt:hex` & outdated-cost verification + transparent upgrade on login; tested in `tests/unit/totp_password.test.ts` and `tests/security/auth_security.test.ts`)
+- [x] 2.4 Host-header trust: canonical `APP_URL` and explicit `trust proxy` setting (2026-12-07; `getEffectiveAppUrl()` ignores request Host/X-Forwarded-Host/Proto, `TRUST_PROXY` configures `app.set('trust proxy', ...)` defaulting to `false`, `server.ts` `/auth/callback` & `routes.ts` use canonical `APP_URL` and `isAllowedOrigin()`; spoofed Host test passes in `tests/security/auth_security.test.ts`)
+- [x] 2.5 Security headers: strict CSP, HSTS, frame-ancestors, Permissions-Policy, COOP, CORP, CORS (2026-12-07; `server/core/securityHeaders.ts` sets per-request nonce `script-src` without `unsafe-inline`, HSTS in prod, COOP/CORP, `Permissions-Policy`, configurable `CSP_FRAME_ANCESTORS`, and `CORS_ALLOWED_ORIGINS` allowlist; verified in `tests/security/security_headers.test.ts`)
+- [x] 2.6 Rate limiting: persistent database-backed rate limiter across restarts (2026-12-07; `server/core/rateLimiter.ts` + `rate_limit_buckets` table in SQLite & `0007_rate_limit_buckets.sql` with `unref()` cleanup timer; restart-persistence verified in `tests/unit/rate_limiter.test.ts`)
 - [x] 2.7 Lockfile & npm hygiene: generate `package-lock.json` and verify dependencies (2026-12-07; `npm install --package-lock-only` + `npm ci` verified in `/tmp/av-ci-verify`, 0 vulnerabilities)
-- [ ] 2.8 Gemini model IDs: configurable env vars, valid models, deterministic fallback on 404
-- [ ] 2.9 Correct docs vs real view/service file names
-- [ ] 2.10 Test counts: remove hardcoded test counts from documentation
-- [ ] 2.11 Repo hygiene: clean duplicate favicons and stale artifacts
-- [ ] 2.12 Refactor: modularize large `authService.ts` and `routes.ts`
-- [ ] 2.13 Dead code & config drift: unify env vars between code and `.env.example`
-- [ ] 2.14 Python reference API: align with tests or relocate to `/reference`
-- [ ] 2.15 Extra findings & self-audit
+- [x] 2.8 Gemini model IDs: configurable env vars, valid models, deterministic fallback on 404 (2026-12-07; `GEMINI_PLANNER_MODEL`, `GEMINI_READER_MODEL` defaulting to valid `gemini-3.1-flash-lite`, `GEMINI_READER_FALLBACK_MODEL` in `server/ai/modelConfig.ts`; 404 fallback & honest `runtime_mode: 'deterministic_fallback'` in `interactionsClient.ts`, `monitoringUxService.ts`, and UI; mocked 404 test in `tests/unit/gemini_model_config.test.ts`, live Gemini API NOT VERIFIED without live key)
+- [x] 2.9 Correct docs vs real view/service file names (2026-12-07; reconciled phantom view/service/test paths across `docs/FINAL_REPORT.md`, `docs/FINDINGS.md`, `docs/SENTINEL_2_0.md`, `docs/TEST_RESULTS.md`, and `docs/JUDGING.md` with actual files under `src/components/views/`, `server/ai/`, and `tests/`)
+- [x] 2.10 Test counts: remove hardcoded test counts from documentation (2026-12-07; removed hardcoded test/suite/module counts across `docs/FINAL_REPORT.md`, `docs/FINDINGS.md`, `docs/TEST_RESULTS.md`, `docs/SENTINEL_2_0.md`, and `docs/JUDGING.md` in favor of qualitative descriptions referencing `npm test`)
+- [x] 2.11 Repo hygiene: clean duplicate favicons and stale artifacts (2026-12-07; removed root duplicate `favicon.ico`, compressed `public/favicon.ico` under 50KB, verified git ignore tree)
+- [x] 2.12 Refactor: modularize large `authService.ts` and `routes.ts` (2026-12-07; pure move-and-split refactor with zero behavior changes: baseline route and export snapshots committed in `7d52d7e`; `authService` decomposed into `server/services/auth/{types,securityEventsService,passwordAuthService,sessionService,mfaTotpService,oauthService}.ts` with facade re-exporting all 32 public exports; `server/api/routes.ts` decomposed into `server/api/routers/{adminRoutes,shopRoutes,authRoutes,vaultRoutes,agentRoutes,sentinelRoutes,gatewayRoutes,common}.ts` with byte-for-byte critical gateway preservation; verified 0 circular dependencies, route and export snapshot diffs 100% empty, all 76 tests passing green)
+- [x] 2.13 Dead code & config drift: unify env vars between code and `.env.example` (2026-12-07; added `scripts/check-env-docs.ts` + `npm run check:env` + unit test verifying 100% code vs `.env.example` env var parity)
+- [x] 2.14 Python reference API: align with tests or relocate to `/reference` (2026-12-07; aligned `services/api/app/policy_engine.py` and `services/api/tests/test_policy_engine.py`, verified Python unittest passes 3/3 and `compileall -q` exits 0)
+- [x] 2.15 Extra findings & self-audit (2026-12-07; verified cross-platform CI compliance, 0 git diff on route and export snapshots, 0 circular dependencies, clean `/tmp` clone install and build)
 
 ### Phase 3: Verify Everything Honestly
 - [ ] 3.1 Clean-room install in `/tmp`

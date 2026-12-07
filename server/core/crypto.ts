@@ -100,19 +100,185 @@ export function generateId(prefix: string): string {
   return `${prefix}_${crypto.randomBytes(10).toString('hex')}`;
 }
 
-export function hashPassword(password: string, salt?: string): string {
-  const usedSalt = salt ?? crypto.randomBytes(16).toString('hex');
-  const derived = crypto.scryptSync(password, usedSalt, 32).toString('hex');
-  return `${usedSalt}:${derived}`;
+export const PASSWORD_SCRYPT_PARAMS = {
+  version: 'v2',
+  N: 16384,
+  r: 8,
+  p: 1,
+  keylen: 32,
+  maxmem: 32 * 1024 * 1024,
+} as const;
+
+export const PASSWORD_HASH_MAX_CONCURRENCY = 8;
+
+let activePasswordHashOps = 0;
+let peakPasswordHashOps = 0;
+const passwordHashWaitQueue: Array<() => void> = [];
+
+export function getPasswordHashConcurrencyStats(): {
+  active: number;
+  queued: number;
+  maxConcurrent: number;
+  peakActive: number;
+} {
+  return {
+    active: activePasswordHashOps,
+    queued: passwordHashWaitQueue.length,
+    maxConcurrent: PASSWORD_HASH_MAX_CONCURRENCY,
+    peakActive: peakPasswordHashOps,
+  };
 }
 
+async function withPasswordHashSlot<T>(fn: () => Promise<T>): Promise<T> {
+  if (activePasswordHashOps >= PASSWORD_HASH_MAX_CONCURRENCY) {
+    await new Promise<void>((resolve) => {
+      passwordHashWaitQueue.push(resolve);
+    });
+  }
+  activePasswordHashOps += 1;
+  if (activePasswordHashOps > peakPasswordHashOps) {
+    peakPasswordHashOps = activePasswordHashOps;
+  }
+  try {
+    return await fn();
+  } finally {
+    activePasswordHashOps -= 1;
+    const next = passwordHashWaitQueue.shift();
+    if (next) next();
+  }
+}
+
+function scryptAsyncBuffer(
+  password: string,
+  salt: string,
+  keylen: number,
+  options: crypto.ScryptOptions
+): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    crypto.scrypt(password, salt, keylen, options, (err, derivedKey) => {
+      if (err) reject(err);
+      else resolve(derivedKey);
+    });
+  });
+}
+
+function parseVersionedScryptHash(storedHash: string): {
+  kind: 'v2';
+  N: number;
+  r: number;
+  p: number;
+  salt: string;
+  expectedHex: string;
+} | { kind: 'legacy'; salt: string; expectedHex: string } | null {
+  if (!storedHash || typeof storedHash !== 'string') return null;
+
+  if (storedHash.startsWith('scrypt$v2$')) {
+    const parts = storedHash.split('$');
+    if (parts.length !== 5) return null;
+    const paramStr = parts[2];
+    const salt = parts[3];
+    const expectedHex = parts[4];
+    if (!salt || !expectedHex || !/^[0-9a-f]+$/i.test(expectedHex)) return null;
+
+    let N = 0;
+    let r = 0;
+    let p = 0;
+    for (const pair of paramStr.split(',')) {
+      const [k, v] = pair.split('=');
+      if (k === 'N') N = Number(v);
+      else if (k === 'r') r = Number(v);
+      else if (k === 'p') p = Number(v);
+    }
+
+    const isPowerOfTwo = N >= 1024 && N <= 65536 && (N & (N - 1)) === 0;
+    if (!isPowerOfTwo || !Number.isInteger(r) || r < 1 || r > 32 || !Number.isInteger(p) || p < 1 || p > 8) {
+      return null;
+    }
+    return { kind: 'v2', N, r, p, salt, expectedHex };
+  }
+
+  const legacyParts = storedHash.split(':');
+  if (legacyParts.length === 2 && legacyParts[0] && /^[0-9a-f]+$/i.test(legacyParts[1])) {
+    return { kind: 'legacy', salt: legacyParts[0], expectedHex: legacyParts[1] };
+  }
+
+  return null;
+}
+
+export function needsPasswordRehash(
+  storedHash: string,
+  target: { N: number; r: number; p: number } = PASSWORD_SCRYPT_PARAMS
+): boolean {
+  const parsed = parseVersionedScryptHash(storedHash);
+  if (!parsed || parsed.kind === 'legacy') return true;
+  return parsed.N !== target.N || parsed.r !== target.r || parsed.p !== target.p;
+}
+
+export async function hashPasswordAsync(
+  password: string,
+  customParams?: Partial<{ N: number; r: number; p: number; keylen: number }>,
+  salt?: string
+): Promise<string> {
+  const N = customParams?.N ?? PASSWORD_SCRYPT_PARAMS.N;
+  const r = customParams?.r ?? PASSWORD_SCRYPT_PARAMS.r;
+  const p = customParams?.p ?? PASSWORD_SCRYPT_PARAMS.p;
+  const keylen = customParams?.keylen ?? PASSWORD_SCRYPT_PARAMS.keylen;
+  const usedSalt = salt ?? crypto.randomBytes(16).toString('hex');
+  const maxmem = Math.max(PASSWORD_SCRYPT_PARAMS.maxmem, 256 * N * r);
+
+  const derived = await withPasswordHashSlot(() =>
+    scryptAsyncBuffer(password, usedSalt, keylen, { N, r, p, maxmem })
+  );
+  return `scrypt$${PASSWORD_SCRYPT_PARAMS.version}$N=${N},r=${r},p=${p}$${usedSalt}$${derived.toString('hex')}`;
+}
+
+export async function verifyPasswordAsync(password: string, storedHash: string): Promise<boolean> {
+  const parsed = parseVersionedScryptHash(storedHash);
+  if (!parsed) return false;
+
+  const expectedBuf = Buffer.from(parsed.expectedHex, 'hex');
+  if (expectedBuf.length === 0) return false;
+
+  const options: crypto.ScryptOptions =
+    parsed.kind === 'v2'
+      ? {
+          N: parsed.N,
+          r: parsed.r,
+          p: parsed.p,
+          maxmem: Math.max(PASSWORD_SCRYPT_PARAMS.maxmem, 256 * parsed.N * parsed.r),
+        }
+      : { N: 16384, r: 8, p: 1, maxmem: PASSWORD_SCRYPT_PARAMS.maxmem };
+
+  const derivedBuf = await withPasswordHashSlot(() =>
+    scryptAsyncBuffer(password, parsed.salt, expectedBuf.length, options)
+  );
+
+  if (expectedBuf.length !== derivedBuf.length) return false;
+  return crypto.timingSafeEqual(expectedBuf, derivedBuf);
+}
+
+/**
+ * Synchronous helper reserved strictly for initial DB seeding (`seedDatabase`).
+ * All HTTP/runtime auth paths must use `hashPasswordAsync` and `verifyPasswordAsync`.
+ */
+export function hashPassword(password: string, salt?: string): string {
+  const usedSalt = salt ?? crypto.randomBytes(16).toString('hex');
+  const { N, r, p, keylen, maxmem } = PASSWORD_SCRYPT_PARAMS;
+  const derived = crypto.scryptSync(password, usedSalt, keylen, { N, r, p, maxmem }).toString('hex');
+  return `scrypt$${PASSWORD_SCRYPT_PARAMS.version}$N=${N},r=${r},p=${p}$${usedSalt}$${derived}`;
+}
+
+/** @deprecated Use `verifyPasswordAsync` in runtime code. */
 export function verifyPassword(password: string, storedHash: string): boolean {
-  const parts = storedHash.split(':');
-  if (parts.length !== 2) return false;
-  const [salt, expectedHex] = parts;
-  const derivedHex = crypto.scryptSync(password, salt, 32).toString('hex');
-  const expectedBuf = Buffer.from(expectedHex, 'hex');
-  const derivedBuf = Buffer.from(derivedHex, 'hex');
+  const parsed = parseVersionedScryptHash(storedHash);
+  if (!parsed) return false;
+  const expectedBuf = Buffer.from(parsed.expectedHex, 'hex');
+  if (expectedBuf.length === 0) return false;
+  const options: crypto.ScryptOptions =
+    parsed.kind === 'v2'
+      ? { N: parsed.N, r: parsed.r, p: parsed.p, maxmem: Math.max(PASSWORD_SCRYPT_PARAMS.maxmem, 256 * parsed.N * parsed.r) }
+      : { N: 16384, r: 8, p: 1, maxmem: PASSWORD_SCRYPT_PARAMS.maxmem };
+  const derivedBuf = crypto.scryptSync(password, parsed.salt, expectedBuf.length, options);
   if (expectedBuf.length !== derivedBuf.length) return false;
   return crypto.timingSafeEqual(expectedBuf, derivedBuf);
 }

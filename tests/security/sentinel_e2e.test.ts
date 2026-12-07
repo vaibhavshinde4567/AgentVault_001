@@ -269,7 +269,7 @@ test('Vault password rotation saves history and Receipt Undo restores original s
       mfa_verified: false,
       session_id: String((reg.json.session as Record<string, unknown>).session_id),
     };
-    const r2 = verifyAndMarkSessionReauth(srv.db, authOwner, { password: 'Undo#StrongOwnerPassword1!' });
+    const r2 = await verifyAndMarkSessionReauth(srv.db, authOwner, { password: 'Undo#StrongOwnerPassword1!' });
     assert.equal(r2.ok, true);
     const directReveal = revealVaultItemSecret(srv.db, authOwner, itemId);
     assert.equal(directReveal.ok, true);

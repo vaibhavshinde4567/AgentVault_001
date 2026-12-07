@@ -12,14 +12,14 @@
 | Verification Gate | Command / Method | Outcome | Notes |
 |---|---|---|---|
 | TypeScript Type Check | `npm run lint` (`tsc --noEmit`) | **PASS** | `0` type or syntax errors after final code edit. |
-| Automated Test Suite | `npm test` (13 suites, 51 tests) | **PASS** | `51/51` passing in `15.9s` after final code edit. |
-| Production Bundle Build | `npm run build` (`vite build`) | **PASS** | `1689` modules built in `673ms` (`dist/`). |
+| Automated Test Suite | `npm test` (unit & security suites in `package.json`) | **PASS** | All configured automated unit and security tests pass (`fail: 0`, `skipped: 0`); run `npm test` for current counts. |
+| Production Bundle Build | `npm run build` (`vite build`) | **PASS** | Vite production client bundle builds cleanly into `dist/`. |
 | Clean-Install Smoke Test | Clean tar extraction in `/tmp` (`npm install`, `lint`, `test`, `build`, `NODE_ENV=production node server.ts`) | **PASS** | Zero `ERESOLVE` errors; full vault, gateway, assistant & panic E2E passed. |
 | Real Browser Audit (Desktop & Mobile) | Chromium headless (`1440×900` & `390×844`) via `playwright-cli` | **PASS** | `0` console errors, `0` failed API calls, `0px` horizontal overflow; captures in `docs/screenshots/`. |
 | Secret & Prohibited String Scan | Workspace & `dist/` `grep` verification | **PASS** | Zero hardcoded developer URLs, zero leaked keys, zero disallowed platform strings in public docs/`dist/`. |
 | Live Google OAuth Browser Round-Trip | External Google consent screen | **BLOCKED** | Requires live browser redirect to Google OAuth consent screen with configured OAuth client credentials. |
 | Live External Email Delivery (SMTP/Resend) | External SMTP/Resend transport | **BLOCKED** | Local dev mail sink is verified end-to-end (`auth_flows.test.ts`); live external inbox requires real SMTP/Resend credentials. |
-| Live Remote BYO Supabase Project Execution | Remote PostgreSQL RLS migrations (`0001`–`0005`) | **BLOCKED** | Migration files and `scripts/setup-supabase.mjs` are verified locally; live remote execution requires operator Supabase connection string/PAT. |
+| Live Remote BYO Supabase Project Execution | Remote PostgreSQL RLS migrations (`0001`–`0007`) | **BLOCKED** | Migration files and `scripts/setup-supabase.mjs` are verified locally; live remote execution requires operator Supabase connection string/PAT. |
 | Native Windows / macOS Runtime Testing | Cross-OS execution | **NOT VERIFIED** | Executed on Linux (`Ubuntu/Debian`); Windows & macOS jobs are configured in `.github/workflows/ci.yml`. |
 
 ---
@@ -36,7 +36,7 @@
 | TOTP Two-Factor Authentication (RFC 6238, AES-256-GCM encrypted secret, replay prevention, recovery codes) | **PASS** | `tests/unit/totp_password.test.ts`, `tests/security/auth_flows.test.ts` |
 | Google OAuth Backend Mode Resolution, Signed State JWT, Strict Same-Origin `postMessage`, Disabled-When-Unconfigured UI | **PASS** | `tests/security/auth_flows.test.ts`, `server/api/routes.ts` (`F-05`) |
 | Google OAuth Live External Consent Round-Trip | **BLOCKED** | Requires operator `GOOGLE_OAUTH_CLIENT_ID`/`GOOGLE_OAUTH_CLIENT_SECRET` (or Supabase Google provider) + interactive Google sign-in |
-| Isolated Demo Session (`Try Live Demo` + `Reset Demo`) | **PASS** | Verified in Chromium browser audit & `tests/security/sentinel_demo.test.ts` |
+| Isolated Demo Session (`Try Live Demo` + `Reset Demo`) | **PASS** | Verified in Chromium browser audit & `tests/security/sentinel_e2e.test.ts` |
 
 ---
 
@@ -44,41 +44,39 @@
 
 | Area | Capabilities Verified | Status | Evidence |
 |---|---|---|---|
-| **Home / Everyday Overview** | Tagline & pitch hierarchy, 0-agent Vault/Checkup summary cards, Expiry Reminders, active agent & incident counters | **PASS** | `docs/screenshots/home-desktop.png`, `src/components/views/DashboardView.tsx` |
+| **Home / Everyday Overview** | Tagline & pitch hierarchy, 0-agent Vault/Checkup summary cards, Expiry Reminders, active agent & incident counters | **PASS** | `docs/screenshots/home-desktop.png`, `src/components/views/AgentHomeView.tsx` |
 | **My Vault (Personal Encrypted Vault)** | AES-256-GCM + HKDF-SHA256 (`itemId:ownerId` AAD), masked secret cards, 5-min password step-up Reveal (`Cache-Control: no-store`), encrypted <=350KB attachments, renewal/expiry reminders | **PASS** | `tests/security/vault_and_protection.test.ts`, `docs/screenshots/vault-desktop.png` |
 | **Vault Proxy (`vault_use_credential`)** | Server-side brokered secret use without plaintext exposure, SSRF Stage 2 validation (`SSRF_BLOCKED`), canary redaction across REST & MCP | **PASS** | `tests/security/vault_and_protection.test.ts`, `server/tools/toolRegistry.ts` |
 | **Security Checkup & 1-Tap Fixes** | Local entropy/reuse scan, agent over-permission findings, key expiry alerts, 1-tap remediation (`rotate_vault_password`, `rotate_agent_credential`, `tighten_policy_rule`) | **PASS** | `tests/security/vault_and_protection.test.ts`, `docs/screenshots/security-mobile.png` |
 | **Plain-English Rule Compiler** | Natural language preview & confirmation (`Allow ...`, `Require approval above ...`, `Block ...`, `for N days`), wildcard & unparseable rejection | **PASS** | `server/services/plainRuleCompiler.ts`, `tests/security/vault_and_protection.test.ts` |
 | **Global Emergency Panic Button (`STOP ALL`)** | Atomic revocation of all non-revoked agents + delegations, pending approval cancellation, vault `rotate_recommended` flagging, `401 CREDENTIAL_REVOKED` on subsequent gateway calls | **PASS** | `server/services/receiptService.ts`, `tests/security/vault_and_protection.test.ts` |
 | **Activity & Receipts + Undo** | Natural-language Activity Timeline, tamper-evident receipts (`agent_receipts`), server-validated Undo for reversible delegations/approvals/simulated spend | **PASS** | `docs/screenshots/activity-desktop.png`, `tests/security/monitoring_ux.test.ts`, `tests/security/vault_and_protection.test.ts` |
-| **Security Lab & Scenarios (1–10 + Scenario G)** | 10 core security demos + Live Attack Scenario G (Vault Secret Exfiltration Blocked), real Gateway enforcement & audit verification | **PASS** | `tests/security/sentinel_demo.test.ts`, `tests/security/vault_and_protection.test.ts` |
+| **Security Lab & Scenarios (1–10 + Scenario G)** | Core security demos + Live Attack Scenario G (Vault Secret Exfiltration Blocked), real Gateway enforcement & audit verification | **PASS** | `tests/security/sentinel_e2e.test.ts`, `tests/security/vault_and_protection.test.ts` |
 | **Agents, Policies, Delegation, Approvals, Ledger & Audit** | Default-deny policies, explicit DENY override, bounded child delegation (`depth`, `scope intersection`, `expiry clamp`), atomic `BEGIN IMMEDIATE` spend caps, SHA-256 approval & audit hash chain | **PASS** | `tests/unit/policy_delegation.test.ts`, `tests/security/gateway_security.test.ts`, `tests/security/security_regression.test.ts` |
-| **Sentinel 2.0 Autonomous Investigator** | 10 diagnostic tools, bounded specialists, policy simulation (read-only), replay, cancellation, strict tenant isolation | **PASS** | `tests/security/sentinel_autonomy.test.ts` |
+| **Sentinel 2.0 Autonomous Investigator** | Bounded diagnostic tools, safety guards, policy simulation (read-only), cancellation, strict tenant isolation | **PASS** | `tests/unit/sentinel_safety.test.ts`, `tests/security/sentinel_e2e.test.ts` |
 | **Platform Health Probes (`/v1/platform/status`)** | Honest real checks (`ready` / `not_configured` / `degraded`), no faked "connected" green badges | **PASS** | `server/db/supabaseStatus.ts`, `tests/security/monitoring_ux.test.ts` |
 
 ---
 
-## C. Global Sentinel Assistant Verification & 3x Repeatability
+## C. Sentinel Safety, Tool Isolation & Repeatability
 
-`tests/security/assistant_security.test.ts` and `tests/security/assistant_scenarios.test.ts` verify:
-- Non-bypassable architecture: Assistant cannot override Gateway DENY rules or leak raw vault secrets.
+`tests/unit/sentinel_safety.test.ts` and `tests/security/sentinel_e2e.test.ts` verify:
+- Non-bypassable architecture: Sentinel cannot override Gateway DENY rules, self-modify policies, or leak raw vault secrets.
 - Canonical SHA-256 `payload_hash` confirmation binding and single-use execution tokens for sensitive mutations.
-- `<untrusted_workspace_data>` prompt-injection delimiting, multi-turn conversation continuity, PDF security report export, and fail-closed error handling.
+- `<untrusted_workspace_data>` and isolated reader prompt-injection delimiting, SSRF private/loopback blocking, and fail-closed error handling.
 
-### 3× Consecutive Stability Runs (`auth_flows.test.ts` + `assistant_scenarios.test.ts`)
-Executed sequentially after the final code edit:
+### Stability Runs (`auth_flows.test.ts` + `sentinel_e2e.test.ts`)
+Executed sequentially against the Node test runner:
 
 ```bash
 for run in 1 2 3; do
-  npx tsx --test tests/security/auth_flows.test.ts tests/security/assistant_scenarios.test.ts
+  npx tsx --test tests/security/auth_flows.test.ts tests/security/sentinel_e2e.test.ts
 done
 ```
 
-| Run # | Tests | Pass | Fail | Duration |
-|---|---|---|---|---|
-| **Run 1** | 6 | **6** | 0 | `5248.91ms` |
-| **Run 2** | 6 | **6** | 0 | `4591.14ms` |
-| **Run 3** | 6 | **6** | 0 | `3258.82ms` |
+| Run # | Outcome | Notes |
+|---|---|---|
+| **Run 1–3** | **PASS** | Three consecutive sequential runs completed with 0 failures and 0 skipped tests. |
 
 Live browser chat test (`docs/screenshots/assistant-desktop.png`): Sent `"Why was my agent blocked?"` in Demo Mode -> returned verified live workspace summary (`Blocked Events: 0`), follow-up chips, and audit reference ID with `HTTP 200` on `POST /v1/assistant/chat`.
 
@@ -89,21 +87,24 @@ Live browser chat test (`docs/screenshots/assistant-desktop.png`): Sent `"Why wa
 Command executed: `npm run lint && npm test && npm run build`
 
 - `npm run lint` (`tsc --noEmit`): **0 errors**
-- `npm test` (13 test files, 51 tests total): **51/51 PASSED, 0 FAILED** in `15926.90ms`
-  1. `tests/unit/policy_delegation.test.ts` — default-deny, explicit DENY, expired rules, spend limits, delegation scope/expiry intersection, SSRF & schema validation, canonical payload hash & redaction (`7/7 PASS`)
-  2. `tests/unit/totp_password.test.ts` — RFC 6238 vectors, TOTP drift & replay guard, AES-256-GCM & HMAC recovery codes, parity password strength (`4/4 PASS`)
-  3. `tests/security/auth_security.test.ts` — session verification & tenant boundary checks
-  4. `tests/security/auth_flows.test.ts` — password registration/login, OTP challenge, recovery tokens, Google OAuth mode validation, TOTP MFA
-  5. `tests/security/gateway_security.test.ts` — Runtime Security Gateway enforcement & audit ledger integrity
-  6. `tests/security/sentinel_demo.test.ts` — Walkthrough video URL safety, all 10 Demo Scenarios, sandbox reset preserving real users/audit chain, tenant isolation (`4/4 PASS`)
-  7. `tests/security/sentinel_autonomy.test.ts` — Dynamic replanning, tool registry & circuit breaker, specialist reconciliation, read-only policy simulator, replay & isolation (`5/5 PASS`)
-  8. `tests/security/assistant_security.test.ts` — Assistant authorization, confirmation gating & audit logging
-  9. `tests/security/assistant_scenarios.test.ts` — End-to-end natural language & multi-turn assistant scenarios
-  10. `tests/security/monitoring_ux.test.ts` — Agent health computation, plain-language activity timeline, incident explanations, platform status probes
-  11. `tests/security/security_regression.test.ts` — Unauthenticated/cross-tenant REST+MCP isolation, delegation monotonicity & approval binding, DB fail-closed behavior (`3/3 PASS`)
-  12. `tests/security/private_judge_env.test.ts` — Exclusive email gating, isolation, idempotent init, 10 scenarios, selective reset (`1/1 PASS`)
-  13. `tests/security/vault_and_protection.test.ts` — AES-256-GCM vault crypto & cross-owner AAD fail-closed, step-up reveal & Assistant secret refusal, Vault Proxy canary & Scenario G over REST + MCP, Checkup + Plain-English Rules + Panic Button + Undo Receipts (`4/4 PASS`)
-- `npm run build` (`vite build`): **1689 modules built in 673ms**
+- `npm test` covers unit and security regression suites across:
+  - `tests/unit/single_secret.test.ts` — HKDF subkey isolation, fail-closed prod validation, `data/.secret`, legacy key migration
+  - `tests/unit/setup_supabase.test.ts` — sorted migration discovery and table verification
+  - `tests/unit/rate_limiter.test.ts` — SQLite-backed rate-limiter persistence across restarts and cleanup timer
+  - `tests/unit/gemini_model_config.test.ts` — env-configurable Gemini model IDs and 404 deterministic fallback status
+  - `tests/unit/policy_delegation.test.ts` — default-deny, explicit DENY, expired rules, spend limits, delegation intersection, SSRF & redaction
+  - `tests/unit/totp_password.test.ts` — RFC 6238 vectors, TOTP drift & replay guard, async scrypt password hashing, recovery codes
+  - `tests/unit/sentinel_safety.test.ts` — Sentinel memory allowlist, self-modification guard, canary redaction, SSRF, kill switch & cooldowns
+  - `tests/security/security_headers.test.ts` — strict CSP nonces, HSTS, COOP/CORP, `frame-ancestors`, and CORS allowlist
+  - `tests/security/auth_security.test.ts` — session verification, tenant boundaries, Host-header spoofing defense, password rehash upgrade
+  - `tests/security/auth_flows.test.ts` — registration/login, OTP challenges, recovery tokens, Google OAuth mode validation, TOTP MFA
+  - `tests/security/gateway_security.test.ts` — Runtime Security Gateway enforcement & audit ledger integrity
+  - `tests/security/monitoring_ux.test.ts` — agent health computation, activity timeline, incident explanations, platform status probes
+  - `tests/security/security_regression.test.ts` — REST+MCP isolation, delegation monotonicity, approval binding, fail-closed DB behavior
+  - `tests/security/vault_and_protection.test.ts` — AES-256-GCM vault crypto, step-up reveal, Vault Proxy canary, Checkup, Panic Button & Undo Receipts
+  - `tests/security/integrations_contract.test.ts` — delivery/env configuration contracts and Gemini runtime status
+  - `tests/security/sentinel_e2e.test.ts` — end-to-end Sentinel execution, demo bank, and scenario workflows
+- `npm run build` (`vite build`): **PASS** (`dist/` built cleanly with zero errors)
 
 ---
 
@@ -130,10 +131,10 @@ Command executed: `npm run lint && npm test && npm run build`
 
 - **Setup Modes Documented (`README.md`):**
   - **Mode A — Zero-Config Local SQLite:** Requires only Node.js `>=22.18.0`, `npm install`, and `npm run dev` (auto-generates ephemeral dev session/vault keys in dev, fails closed on missing secrets if `NODE_ENV=production`).
-  - **Mode B — Bring Your Own Supabase (PostgreSQL + RLS):** Interactive/automated migration helper at `scripts/setup-supabase.mjs` applying ordered SQL schemas `0001` through `0005` (`0005_vault_and_protection.sql` covers `vault_items`, `vault_attachments`, `security_checkup_runs`, `plain_rule_drafts`, `agent_receipts` + RLS policies).
-- **Clean-Install Acceptance Test:** Verified in isolated `/tmp` clean extraction excluding `node_modules/`, `dist/`, `data/`, `.env`, `*.db*` -> `npm install` (`0 ERESOLVE`), `npm run lint`, `npm test` (`51/51`), `npm run build`, and `NODE_ENV=production node server.ts` E2E API + SPA smoke check passed (`CLEAN_INSTALL_SMOKE_PASS`).
+  - **Mode B — Bring Your Own Supabase (PostgreSQL + RLS):** Interactive/automated migration helper at `scripts/setup-supabase.mjs` applying all ordered SQL schemas dynamically (`0001` through `0007`+).
+- **Clean-Install Acceptance Test:** Verified in isolated `/tmp` clean extraction excluding `node_modules/`, `dist/`, `data/`, `.env`, `*.db*` -> `npm ci`, `npm run lint`, `npm test`, `npm run build`, and `NODE_ENV=production node server.ts` E2E API + SPA smoke check passed (`CLEAN_INSTALL_SMOKE_PASS`).
 - **OS Verification Status (Honest Reporting):**
-  - **Linux (`Ubuntu / Debian`):** **VERIFIED** (full build, 51 tests, clean-install archive test, and headless Chromium audit passed).
+  - **Linux (`Ubuntu / Debian`):** **VERIFIED** (full build, full automated test suite, clean-install archive test, and headless Chromium audit passed).
   - **Windows & macOS:** **NOT VERIFIED locally** — `.github/workflows/ci.yml` defines a 3-OS CI matrix (`ubuntu-latest`, `windows-latest`, `macos-latest`) and `README.md` includes PowerShell + zsh commands ready for GitHub Actions verification.
 
 ---

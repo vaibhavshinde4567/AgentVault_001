@@ -8,7 +8,7 @@ import {
   type PlannerFunctionDeclaration,
   runPlannerInteractionTurn,
 } from './interactionsClient.ts';
-import { isGeminiConfigured, PLANNER_MODEL } from './modelConfig.ts';
+import { getGeminiPlannerModel, isGeminiConfigured, PLANNER_MODEL } from './modelConfig.ts';
 import { canConsumeDailyBudget, isKillSwitchActive } from './safetyRules.ts';
 
 export interface ShopBotStepLog {
@@ -152,7 +152,7 @@ export async function runLiveShopBot(
         agent_id: shopbot_agent_id,
         goal: cleanGoal,
         status: 'stopped',
-        model_used: PLANNER_MODEL,
+        model_used: getGeminiPlannerModel(),
         final_message: 'Stopped by emergency kill switch.',
         steps,
       };

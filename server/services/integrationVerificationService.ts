@@ -98,7 +98,7 @@ export async function runLiveIntegrationsVerification(requestOrigin?: string): P
     detail: safeDetail(caps.methods.github_oauth.reason),
   });
 
-  // 3. Gemini Interactions API (gemini-4-hydrogen)
+  // 3. Gemini Interactions API (configurable model IDs)
   {
     const gem = getGeminiRuntimeStatus();
     const apiKey = getCleanEnv('GEMINI_API_KEY');

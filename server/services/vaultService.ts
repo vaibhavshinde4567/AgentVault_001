@@ -6,7 +6,9 @@ import {
   encryptVaultField,
   generateId,
   getVaultMasterSecret,
-  verifyPassword,
+  hashPasswordAsync,
+  needsPasswordRehash,
+  verifyPasswordAsync,
 } from '../core/crypto.ts';
 import type { AuthenticatedOwner } from '../core/types.ts';
 import { verifyTotpToken } from '../core/totp.ts';
@@ -618,11 +620,11 @@ export function getVaultItemHistory(
   }));
 }
 
-export function verifyAndMarkSessionReauth(
+export async function verifyAndMarkSessionReauth(
   db: DatabaseSync,
   owner: AuthenticatedOwner,
   input: { password?: string; totp_code?: string; confirm_demo?: boolean }
-): { ok: true; reauth_at: string } | { ok: false; status: number; error: string; message: string } {
+): Promise<{ ok: true; reauth_at: string } | { ok: false; status: number; error: string; message: string }> {
   const userRow = db
     .prepare('SELECT auth_user_id, password_hash, mfa_enabled, mfa_secret_enc, is_demo FROM users WHERE auth_user_id = ?')
     .get(owner.auth_user_id) as Record<string, unknown> | undefined;
@@ -637,7 +639,8 @@ export function verifyAndMarkSessionReauth(
     // Demo users can re-authenticate explicitly with step-up confirmation
   } else {
     const pwd = String(input.password ?? '');
-    if (!pwd || !verifyPassword(pwd, String(userRow.password_hash ?? ''))) {
+    const storedHash = String(userRow.password_hash ?? '');
+    if (!pwd || !(await verifyPasswordAsync(pwd, storedHash))) {
       appendAuditEvent(db, {
         request_id: generateId('req'),
         owner_user_id: owner.auth_user_id,
@@ -661,6 +664,11 @@ export function verifyAndMarkSessionReauth(
       if (!mfaOk) {
         return { ok: false, status: 401, error: 'INVALID_TOTP', message: 'Invalid 2FA verification code.' };
       }
+    }
+
+    if (needsPasswordRehash(storedHash)) {
+      const upgraded = await hashPasswordAsync(pwd);
+      db.prepare('UPDATE users SET password_hash = ? WHERE auth_user_id = ?').run(upgraded, owner.auth_user_id);
     }
   }
 

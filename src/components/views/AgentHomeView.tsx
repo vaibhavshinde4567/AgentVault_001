@@ -304,9 +304,11 @@ export function AgentHomeView({
   const isActiveRunning = activeRun?.status === 'running' || activeRun?.status === 'queued';
   const modelBadgeText = activeRun
     ? activeRun.model_used || 'AI unavailable'
-    : geminiStatus?.configured
-      ? geminiStatus.planner_model
-      : 'AI unavailable';
+    : !geminiStatus?.configured
+      ? 'AI unavailable'
+      : geminiStatus.runtime_mode === 'deterministic_fallback'
+        ? 'Deterministic fallback'
+        : geminiStatus.active_model || geminiStatus.planner_model;
 
   return (
     <div className="space-y-6">

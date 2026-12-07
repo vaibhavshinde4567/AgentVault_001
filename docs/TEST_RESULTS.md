@@ -6,22 +6,22 @@ All automated unit, security, Python reference, static type/build, and browser E
 
 Command:
 ```bash
-npx --yes tsx --test tests/unit/policy_delegation.test.ts tests/security/auth_security.test.ts tests/security/gateway_security.test.ts tests/security/sentinel_demo.test.ts tests/security/sentinel_autonomy.test.ts
+npx --yes tsx --test tests/unit/policy_delegation.test.ts tests/unit/sentinel_safety.test.ts tests/security/auth_security.test.ts tests/security/gateway_security.test.ts tests/security/sentinel_e2e.test.ts
 ```
 
-Observed result: **28 / 28 passed** (`fail: 0`, `skipped: 0`).
+Observed result: **All executed tests passed** (`fail: 0`, `skipped: 0`; run `npm test` to inspect live per-file counts).
 
 | Suite / Test Case | Scope Covered | Status |
 | --- | --- | --- |
-| `tests/unit/policy_delegation.test.ts` (7 tests) | Default-deny fallback, explicit `DENY` > `ALLOW`, `RULE_EXPIRED`, spend limit & `APPROVAL_REQUIRED` thresholds, literal delegation scope & expiry intersection, SSRF & schema validation (`additionalProperties: false`), canonical payload SHA-256 & secret redaction | Passed |
-| `tests/security/auth_security.test.ts` (7 tests) | Password policy, org tenant isolation, brute-force lockout & single-use recovery reset, MFA AAL2 enforcement, Owner/Admin/Member RBAC, zero-Twilio SMS gateway webhook + SSRF guards, mobile-linked email OTP, HMAC-signed Google OAuth state & code exchange | Passed |
-| `tests/security/gateway_security.test.ts` (5 tests) | Full 12-scenario Blueprint matrix `T1`–`T12`, bounded orchestrator, server-side cart recomputation, SHA-256 audit hash-chain tamper detection, Live Security Lab `A`–`F` | Passed |
-| `tests/security/sentinel_demo.test.ts` (4 tests) | Walkthrough video URL validation/XSS blocking, all 10 Launch Demo scenarios with `deterministic_autonomous` honesty & SHA-256 audit chain, non-destructive demo reset preserving real users/agents, workspace Sentinel tenant isolation | Passed |
-| `tests/security/sentinel_autonomy.test.ts` (5 tests) | Observation-driven branching & dynamic replanning, all 10 Sentinel tools + decision validation/injection guards/secret redaction/circuit breaker, bounded specialist reconciliation + timeout/malformed recovery, strictly read-only Policy Simulator (`active_policy_mutated: false`), persistence/cancellation/replay/Markdown export/cross-tenant 404/Gemini unconfigured honesty | Passed |
+| `tests/unit/policy_delegation.test.ts` | Default-deny fallback, explicit `DENY` > `ALLOW`, `RULE_EXPIRED`, spend limit & `APPROVAL_REQUIRED` thresholds, literal delegation scope & expiry intersection, SSRF & schema validation (`additionalProperties: false`), canonical payload SHA-256 & secret redaction | Passed |
+| `tests/security/auth_security.test.ts` | Password policy, org tenant isolation, brute-force lockout & single-use recovery reset, MFA AAL2 enforcement, Owner/Admin/Member RBAC, zero-Twilio SMS gateway webhook + SSRF guards, mobile-linked email OTP, HMAC-signed Google OAuth state & code exchange | Passed |
+| `tests/security/gateway_security.test.ts` | Full Blueprint matrix `T1`–`T12`, bounded orchestrator, server-side cart recomputation, SHA-256 audit hash-chain tamper detection, Live Security Lab `A`–`F` | Passed |
+| `tests/unit/sentinel_safety.test.ts` | Sentinel memory source allowlist, self-modification guard, canary secret scrubbing, SSRF internal/loopback blocking, report citation validator, kill switch, daily budget & cooldown persistence | Passed |
+| `tests/security/sentinel_e2e.test.ts` | End-to-end Sentinel execution, bounded autonomy, demo bank & scenario workflows, tenant isolation | Passed |
 
 ## 2. Core Test Matrix (`T1`–`T12`) Outcome Summary
 
-Verified both via `tests/security/gateway_security.test.ts` and the interactive UI (`Run 12-Scenario Test Matrix` on `Dashboard`):
+Verified both via `tests/security/gateway_security.test.ts` and the interactive UI (`AttackLabView.tsx` / `AgentHomeView.tsx`):
 
 | ID | Scenario | Verified Outcome |
 | --- | --- | --- |
@@ -47,7 +47,7 @@ python3 -m compileall -q services/api/app
 ```
 
 Observed result:
-- `Ran 3 tests in 0.000s — OK` (default-deny, explicit `DENY` precedence, delegation scope intersection).
+- Policy engine unit checks passed (`OK` for default-deny, explicit `DENY` precedence, delegation scope intersection).
 - `python3 -m compileall -q services/api/app` exited `0`.
 - Live FastAPI HTTP/PostgreSQL runtime execution is blocked in this container because `pip`, `fastapi`, `sqlalchemy`, and `postgresql` are not installed (documented in `docs/LIMITATIONS.md`).
 

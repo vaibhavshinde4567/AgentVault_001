@@ -30,30 +30,108 @@ export function getCleanEnv(name: string): string {
 function isLocalOrigin(urlStr: string): boolean {
   try {
     const host = new URL(urlStr).hostname.toLowerCase();
-    return host === 'localhost' || host === '127.0.0.1' || host === '0.0.0.0';
+    return host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '0.0.0.0';
   } catch {
     return false;
   }
 }
 
-export function getEffectiveAppUrl(requestOrigin?: string): string {
+export function getEffectiveAppUrl(_ignoredRequestOrigin?: string): string {
   const configured = getCleanEnv('APP_URL');
-  const validConfigured = configured && /^https?:\/\//i.test(configured) ? configured.replace(/\/+$/, '') : '';
-  const validRequest = requestOrigin && /^https?:\/\//i.test(requestOrigin) ? requestOrigin.replace(/\/+$/, '') : '';
+  if (configured && /^https?:\/\//i.test(configured)) {
+    try {
+      return new URL(configured).origin;
+    } catch {
+      // Fall through to safe local default
+    }
+  }
+  const rawPort = getCleanEnv('PORT');
+  const portNum = rawPort && /^\d+$/.test(rawPort) ? Number(rawPort) : 3000;
+  const suffix = portNum === 3000 || portNum === 0 ? ':3000' : `:${portNum}`;
+  return `http://localhost${suffix}`;
+}
 
-  if (validRequest && (!validConfigured || (isLocalOrigin(validConfigured) && !isLocalOrigin(validRequest)))) {
-    return validRequest;
+export function getCorsAllowedOrigins(): string[] {
+  const raw = getCleanEnv('CORS_ALLOWED_ORIGINS');
+  if (!raw) return [];
+  const out: string[] = [];
+  for (const part of raw.split(',')) {
+    const trimmed = part.trim();
+    if (!trimmed) continue;
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        out.push(parsed.origin);
+      }
+    } catch {
+      // Ignore malformed origin entries
+    }
   }
-  if (validRequest && validConfigured && isLocalOrigin(validConfigured) && isLocalOrigin(validRequest)) {
-    return validRequest;
+  return out;
+}
+
+export function isAllowedOrigin(candidateOrigin: string): boolean {
+  if (!candidateOrigin || typeof candidateOrigin !== 'string') return false;
+  let parsed: URL;
+  try {
+    parsed = new URL(candidateOrigin.trim());
+  } catch {
+    return false;
   }
-  if (validConfigured) {
-    return validConfigured;
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+
+  const canonicalOrigin = getEffectiveAppUrl();
+  if (parsed.origin === canonicalOrigin) return true;
+
+  // Allow localhost <-> 127.0.0.1 equivalence on identical scheme & port ONLY when APP_URL is local
+  if (isLocalOrigin(canonicalOrigin) && isLocalOrigin(parsed.origin)) {
+    const canonUrl = new URL(canonicalOrigin);
+    if (canonUrl.protocol === parsed.protocol && canonUrl.port === parsed.port) {
+      return true;
+    }
   }
-  if (validRequest) {
-    return validRequest;
+
+  return getCorsAllowedOrigins().includes(parsed.origin);
+}
+
+export function getCspFrameAncestors(): string {
+  const raw = process.env.CSP_FRAME_ANCESTORS;
+  if (!raw || typeof raw !== 'string') return `'self'`;
+  const unwrapped = raw.trim().replace(/^"(.*)"$/, '$1').trim();
+  if (!unwrapped || isPlaceholderEnvValue(unwrapped)) return `'self'`;
+
+  const tokens: string[] = [];
+  for (const part of unwrapped.split(/[\s,]+/)) {
+    const token = part.trim();
+    if (!token || /[;\r\n]/.test(token) || token === '*') continue;
+    const lower = token.toLowerCase();
+    if (lower === `'self'` || lower === 'self') {
+      if (!tokens.includes(`'self'`)) tokens.push(`'self'`);
+      continue;
+    }
+    if (lower === `'none'` || lower === 'none') {
+      if (!tokens.includes(`'none'`)) tokens.push(`'none'`);
+      continue;
+    }
+    if (/^https?:\/\/[a-zA-Z0-9.*-]+(?::\d+)?$/i.test(token)) {
+      tokens.push(token);
+    }
   }
-  return 'http://localhost:3000';
+
+  return tokens.length > 0 ? tokens.join(' ') : `'self'`;
+}
+
+export function getTrustProxySetting(): boolean | number | string {
+  const raw = getCleanEnv('TRUST_PROXY');
+  if (!raw) return false;
+  const lower = raw.toLowerCase();
+  if (lower === 'false' || lower === '0' || lower === 'off' || lower === 'no') return false;
+  if (lower === 'true' || lower === 'yes') return true;
+  if (/^\d+$/.test(raw)) {
+    const hops = Number(raw);
+    return Number.isFinite(hops) && hops > 0 ? hops : false;
+  }
+  return raw;
 }
 
 export function getGoogleOAuthCredentials(): { clientId: string; clientSecret: string } {

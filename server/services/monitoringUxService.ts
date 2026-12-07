@@ -639,13 +639,21 @@ export async function buildPlatformStatusReport(
     {
       id: 'sentinel',
       label: 'Sentinel AI Agent',
-      state: gemStatus.configured ? 'operational' : 'not_configured',
-      summary: gemStatus.configured
-        ? `Gemini Interactions Active (${gemStatus.planner_model})`
-        : 'AI unavailable (GEMINI_API_KEY not configured)',
-      detail: gemStatus.configured
-        ? `Planner=${gemStatus.planner_model} (thinking=${gemStatus.thinking_level}), Isolated Reader=${gemStatus.reader_model}.`
-        : 'GEMINI_API_KEY is missing or unset. Sentinel honestly displays AI unavailable until configured.',
+      state: !gemStatus.configured
+        ? 'not_configured'
+        : gemStatus.runtime_mode === 'deterministic_fallback'
+          ? 'degraded'
+          : 'operational',
+      summary: !gemStatus.configured
+        ? 'AI unavailable (GEMINI_API_KEY not configured)'
+        : gemStatus.runtime_mode === 'deterministic_fallback'
+          ? 'Deterministic fallback active'
+          : `Gemini Interactions Active (${gemStatus.active_model || gemStatus.planner_model})`,
+      detail: !gemStatus.configured
+        ? 'GEMINI_API_KEY is missing or unset. Sentinel honestly displays AI unavailable until configured.'
+        : gemStatus.runtime_mode === 'deterministic_fallback'
+          ? gemStatus.fallback_reason || 'Configured Gemini model unavailable; deterministic fallback active.'
+          : `Planner=${gemStatus.planner_model} (thinking=${gemStatus.thinking_level}), Isolated Reader=${gemStatus.reader_model}.`,
     },
     {
       id: 'integrations',
@@ -680,8 +688,16 @@ export async function buildPlatformStatusReport(
         },
         {
           name: 'Gemini Interactions API',
-          state: gemStatus.configured ? 'operational' : 'not_configured',
-          note: gemStatus.configured ? `${gemStatus.planner_model} + ${gemStatus.reader_model}` : 'AI unavailable',
+          state: !gemStatus.configured
+            ? 'not_configured'
+            : gemStatus.runtime_mode === 'deterministic_fallback'
+              ? 'degraded'
+              : 'operational',
+          note: !gemStatus.configured
+            ? 'AI unavailable'
+            : gemStatus.runtime_mode === 'deterministic_fallback'
+              ? 'Deterministic fallback active'
+              : `${gemStatus.planner_model} + ${gemStatus.reader_model}`,
         },
       ],
     },

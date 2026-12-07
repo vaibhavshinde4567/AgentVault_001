@@ -4,12 +4,13 @@ import {
   generateAgentApiKey,
   generateId,
   hashOtpCode,
-  hashPassword,
+  hashPasswordAsync,
+  needsPasswordRehash,
   signAgentToken,
   signOwnerToken,
   verifyAgentSecret,
   verifyJwt,
-  verifyPassword,
+  verifyPasswordAsync,
 } from '../core/crypto.ts';
 import type {
   AgentStatus,
@@ -48,16 +49,21 @@ const VALID_AGENT_TRANSITIONS: Record<AgentStatus, AgentStatus[]> = {
   REVOKED: [], // terminal
 };
 
-export function authenticateOwnerByPassword(
+export async function authenticateOwnerByPassword(
   db: DatabaseSync,
   email: string,
   password: string
-): { owner: AuthenticatedOwner; access_token: string } | null {
+): Promise<{ owner: AuthenticatedOwner; access_token: string } | null> {
   const row = db
     .prepare('SELECT * FROM users WHERE LOWER(email) = LOWER(?)')
     .get(email.trim()) as Record<string, unknown> | undefined;
   if (!row) return null;
-  if (!verifyPassword(password, String(row.password_hash))) return null;
+  const storedHash = String(row.password_hash);
+  if (!(await verifyPasswordAsync(password, storedHash))) return null;
+  if (needsPasswordRehash(storedHash)) {
+    const upgraded = await hashPasswordAsync(password);
+    db.prepare('UPDATE users SET password_hash = ? WHERE auth_user_id = ?').run(upgraded, String(row.auth_user_id));
+  }
   const owner: AuthenticatedOwner = {
     auth_user_id: String(row.auth_user_id),
     email: String(row.email),
@@ -128,12 +134,12 @@ export function issueDemoOwnerSession(
   };
 }
 
-export function registerOwnerUser(
+export async function registerOwnerUser(
   db: DatabaseSync,
   email: string,
   displayName: string,
   password: string
-): { owner: AuthenticatedOwner; access_token: string } {
+): Promise<{ owner: AuthenticatedOwner; access_token: string }> {
   const existing = db
     .prepare('SELECT auth_user_id FROM users WHERE LOWER(email) = LOWER(?)')
     .get(email.trim());
@@ -143,7 +149,7 @@ export function registerOwnerUser(
   const auth_user_id = generateId('usr');
   const orgId = generateId('org');
   const now = new Date().toISOString();
-  const pwHash = hashPassword(password);
+  const pwHash = await hashPasswordAsync(password);
   db.prepare(
     `INSERT INTO users (
       auth_user_id, email, display_name, password_hash, role,

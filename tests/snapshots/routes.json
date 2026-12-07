@@ -1,0 +1,861 @@
+[
+  {
+    "method": "POST",
+    "path": "/api/api/approvals/:id",
+    "stack": [
+      "requireOwner",
+      "<anonymous>",
+      "requireSensitiveMfa",
+      "<anonymous>"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/api/demo-bank/login",
+    "stack": [
+      "requireOwner",
+      "<anonymous>"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/api/demo-bank/seed",
+    "stack": [
+      "requireOwner",
+      "<anonymous>",
+      "<anonymous>"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/api/demo-bank/status",
+    "stack": [
+      "requireOwner",
+      "<anonymous>"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/api/kill-switch",
+    "stack": [
+      "requireOwner",
+      "<anonymous>"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/api/kill-switch",
+    "stack": [
+      "requireOwner",
+      "<anonymous>",
+      "requireSensitiveMfa",
+      "<anonymous>"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/api/memory",
+    "stack": [
+      "requireOwner",
+      "<anonymous>"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/api/memory",
+    "stack": [
+      "requireOwner",
+      "<anonymous>",
+      "<anonymous>"
+    ]
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/api/memory/:id",
+    "stack": [
+      "requireOwner",
+      "<anonymous>",
+      "<anonymous>"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/api/patrol",
+    "stack": [
+      "<anonymous>"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/api/runs",
+    "stack": [
+      "requireOwner",
+      "<anonymous>"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/api/runs",
+    "stack": [
+      "requireOwner",
+      "<anonymous>"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/api/runs/:id",
+    "stack": [
+      "requireOwner",
+      "<anonymous>"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/api/runs/:id/stop",
+    "stack": [
+      "requireOwner",
+      "<anonymous>"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/api/runs/:id/stream",
+    "stack": [
+      "requireOwner",
+      "<anonymous>"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/api/sentinel/tools",
+    "stack": [
+      "requireOwner",
+      "<anonymous>"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/api/settings/patrol",
+    "stack": [
+      "requireOwner",
+      "<anonymous>"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/api/settings/patrol",
+    "stack": [
+      "requireOwner",
+      "<anonymous>",
+      "<anonymous>"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/api/shopbot/run",
+    "stack": [
+      "requireOwner",
+      "<anonymous>"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/api/vault/history/:itemId",
+    "stack": [
+      "requireOwner",
+      "<anonymous>"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/health,/api/health",
+    "stack": [
+      "<anonymous>"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/mcp",
+    "stack": [
+      "<anonymous>"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/activity/receipts",
+    "stack": [
+      "requireOwner",
+      "<anonymous>"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/activity/receipts/:receiptId/undo",
+    "stack": [
+      "requireOwner",
+      "<anonymous>",
+      "<anonymous>"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/activity/timeline",
+    "stack": [
+      "requireOwner",
+      "<anonymous>"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/agents",
+    "stack": [
+      "requireOwner",
+      "<anonymous>"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/agents",
+    "stack": [
+      "requireOwner",
+      "<anonymous>",
+      "<anonymous>"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/agents/:id",
+    "stack": [
+      "requireOwner",
+      "<anonymous>"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/agents/:id/credentials/rotate",
+    "stack": [
+      "requireOwner",
+      "<anonymous>",
+      "requireSensitiveMfa",
+      "<anonymous>"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/agents/:id/revoke",
+    "stack": [
+      "requireOwner",
+      "<anonymous>",
+      "requireSensitiveMfa",
+      "<anonymous>"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/agents/:id/status",
+    "stack": [
+      "requireOwner",
+      "<anonymous>",
+      "<anonymous>"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/agents/token",
+    "stack": [
+      "<anonymous>"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/approvals",
+    "stack": [
+      "requireOwner",
+      "<anonymous>"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/approvals/:id/approve",
+    "stack": [
+      "requireOwner",
+      "<anonymous>",
+      "requireSensitiveMfa",
+      "<anonymous>"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/approvals/:id/execute",
+    "stack": [
+      "requireOwner",
+      "<anonymous>",
+      "requireSensitiveMfa",
+      "<anonymous>"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/approvals/:id/reject",
+    "stack": [
+      "requireOwner",
+      "<anonymous>",
+      "<anonymous>"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/audit/events",
+    "stack": [
+      "requireOwner",
+      "<anonymous>"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/audit/summarize",
+    "stack": [
+      "requireOwner",
+      "<anonymous>"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/audit/verify,/api/audit/verify",
+    "stack": [
+      "requireOwner",
+      "<anonymous>"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/auth/capabilities",
+    "stack": [
+      "<anonymous>"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/auth/demo-session",
+    "stack": [
+      "<anonymous>"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/auth/email-otp/send",
+    "stack": [
+      "<anonymous>"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/auth/email-otp/verify",
+    "stack": [
+      "<anonymous>"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/auth/forgot-password",
+    "stack": [
+      "<anonymous>"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/auth/login",
+    "stack": [
+      "<anonymous>"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/auth/logout",
+    "stack": [
+      "<anonymous>"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/auth/me",
+    "stack": [
+      "requireOwner",
+      "<anonymous>"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/auth/mfa/disable",
+    "stack": [
+      "requireOwner",
+      "requireSensitiveMfa",
+      "<anonymous>"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/auth/mfa/enroll",
+    "stack": [
+      "requireOwner",
+      "<anonymous>"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/auth/mfa/verify",
+    "stack": [
+      "requireOwner",
+      "<anonymous>"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/auth/mfa/verify-enroll",
+    "stack": [
+      "requireOwner",
+      "<anonymous>"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/auth/oauth/complete-popup",
+    "stack": [
+      "<anonymous>"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/auth/oauth/exchange",
+    "stack": [
+      "<anonymous>"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/auth/oauth/status",
+    "stack": [
+      "<anonymous>"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/auth/oauth/url",
+    "stack": [
+      "<anonymous>"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/auth/phone-otp/send",
+    "stack": [
+      "<anonymous>"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/auth/phone-otp/verify",
+    "stack": [
+      "<anonymous>"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/auth/profile",
+    "stack": [
+      "requireOwner",
+      "<anonymous>"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/auth/reauthenticate",
+    "stack": [
+      "requireOwner",
+      "<anonymous>"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/auth/register",
+    "stack": [
+      "<anonymous>"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/auth/reset-password",
+    "stack": [
+      "<anonymous>"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/auth/roles",
+    "stack": [
+      "requireOwner",
+      "<anonymous>",
+      "<anonymous>"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/auth/roles/invite",
+    "stack": [
+      "requireOwner",
+      "<anonymous>",
+      "requireSensitiveMfa",
+      "<anonymous>"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/auth/roles/update",
+    "stack": [
+      "requireOwner",
+      "<anonymous>",
+      "requireSensitiveMfa",
+      "<anonymous>"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/auth/session/refresh",
+    "stack": [
+      "<anonymous>"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/auth/sessions",
+    "stack": [
+      "requireOwner",
+      "<anonymous>"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/auth/sessions/:sessionId/revoke",
+    "stack": [
+      "requireOwner",
+      "<anonymous>"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/auth/sessions/revoke-all",
+    "stack": [
+      "requireOwner",
+      "requireSensitiveMfa",
+      "<anonymous>"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/dashboard/overview",
+    "stack": [
+      "requireOwner",
+      "<anonymous>"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/delegations",
+    "stack": [
+      "requireOwner",
+      "<anonymous>"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/delegations",
+    "stack": [
+      "requireOwner",
+      "<anonymous>",
+      "<anonymous>"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/demo/reset",
+    "stack": [
+      "requireOwner",
+      "<anonymous>"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/dev/mailbox",
+    "stack": [
+      "<anonymous>"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/gateway/invoke,/api/gateway/invoke",
+    "stack": [
+      "handleAgentGatewayInvoke"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/gateway/workbench-invoke",
+    "stack": [
+      "requireOwner",
+      "<anonymous>"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/incidents",
+    "stack": [
+      "requireOwner",
+      "<anonymous>"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/lab/reset",
+    "stack": [
+      "requireOwner",
+      "<anonymous>",
+      "requireSensitiveMfa",
+      "<anonymous>"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/lab/scenarios/:scenarioId",
+    "stack": [
+      "requireOwner",
+      "<anonymous>"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/monitoring/alerts",
+    "stack": [
+      "requireOwner",
+      "<anonymous>"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/monitoring/alerts/:id/ack",
+    "stack": [
+      "requireOwner",
+      "<anonymous>",
+      "<anonymous>"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/orchestrator/tasks",
+    "stack": [
+      "requireOwner",
+      "<anonymous>"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/orchestrator/tasks",
+    "stack": [
+      "requireOwner",
+      "<anonymous>"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/orchestrator/tasks/:id/cancel",
+    "stack": [
+      "requireOwner",
+      "<anonymous>"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/platform/status",
+    "stack": [
+      "requireOwner",
+      "<anonymous>"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/policies",
+    "stack": [
+      "requireOwner",
+      "<anonymous>"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/policies",
+    "stack": [
+      "requireOwner",
+      "<anonymous>",
+      "requireSensitiveMfa",
+      "<anonymous>"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/policies/evaluate-preview",
+    "stack": [
+      "requireOwner",
+      "<anonymous>"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/policies/plain",
+    "stack": [
+      "requireOwner",
+      "<anonymous>"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/policies/plain/confirm",
+    "stack": [
+      "requireOwner",
+      "<anonymous>",
+      "<anonymous>"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/policies/plain/preview",
+    "stack": [
+      "requireOwner",
+      "<anonymous>"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/policies/simulate",
+    "stack": [
+      "requireOwner",
+      "<anonymous>"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/security/checkup",
+    "stack": [
+      "requireOwner",
+      "<anonymous>"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/security/checkup/fix/:findingId",
+    "stack": [
+      "requireOwner",
+      "<anonymous>",
+      "<anonymous>"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/security/panic",
+    "stack": [
+      "requireOwner",
+      "<anonymous>",
+      "requireSensitiveMfa",
+      "<anonymous>"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/system/health",
+    "stack": [
+      "requireOwner",
+      "<anonymous>"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/system/integrations/verify",
+    "stack": [
+      "requireOwner",
+      "<anonymous>",
+      "<anonymous>"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/test-matrix/run",
+    "stack": [
+      "requireOwner",
+      "<anonymous>"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/tools",
+    "stack": [
+      "requireOwner",
+      "<anonymous>"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/transactions/ledger",
+    "stack": [
+      "requireOwner",
+      "<anonymous>"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/vault/items",
+    "stack": [
+      "requireOwner",
+      "<anonymous>"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/vault/items",
+    "stack": [
+      "requireOwner",
+      "<anonymous>",
+      "<anonymous>"
+    ]
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/v1/vault/items/:itemId",
+    "stack": [
+      "requireOwner",
+      "<anonymous>",
+      "<anonymous>"
+    ]
+  },
+  {
+    "method": "PATCH",
+    "path": "/api/v1/vault/items/:itemId",
+    "stack": [
+      "requireOwner",
+      "<anonymous>",
+      "<anonymous>"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/vault/items/:itemId/reveal",
+    "stack": [
+      "requireOwner",
+      "<anonymous>"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/vault/reminders",
+    "stack": [
+      "requireOwner",
+      "<anonymous>"
+    ]
+  }
+]

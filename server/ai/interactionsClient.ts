@@ -1,10 +1,12 @@
 import { GoogleGenAI } from '@google/genai';
 import { getCleanEnv } from '../core/env.ts';
 import {
-  PLANNER_MODEL,
+  getGeminiPlannerModel,
+  getGeminiReaderFallbackModel,
+  getGeminiReaderModel,
   PLANNER_THINKING_LEVEL,
-  READER_FALLBACK_MODEL,
-  READER_MODEL,
+  recordGeminiFallback,
+  recordGeminiSuccess,
 } from './modelConfig.ts';
 
 export class GeminiUnavailableError extends Error {
@@ -65,8 +67,16 @@ export interface WebResearchResult {
 
 let cachedApiKey = '';
 let cachedClient: GoogleGenAI | null = null;
+let testClientOverride: GoogleGenAI | null = null;
+
+export function _setGeminiClientForTests(client: GoogleGenAI | null): void {
+  testClientOverride = client;
+}
 
 export function getGeminiClient(): GoogleGenAI {
+  if (testClientOverride) {
+    return testClientOverride;
+  }
   const apiKey = getCleanEnv('GEMINI_API_KEY');
   if (!apiKey) {
     throw new GeminiUnavailableError('AI unavailable: GEMINI_API_KEY is not configured.');
@@ -92,6 +102,19 @@ function getHttpStatus(err: unknown): number | null {
   return match ? Number(match[1]) : null;
 }
 
+function isModelNotFoundError(err: unknown): boolean {
+  const status = getHttpStatus(err);
+  if (status === 404) return true;
+  const msg = err instanceof Error ? err.message.toLowerCase() : String(err ?? '').toLowerCase();
+  return (
+    msg.includes('not_found') ||
+    msg.includes('not found') ||
+    msg.includes('unsupported model') ||
+    msg.includes('unknown model') ||
+    msg.includes('model is not available')
+  );
+}
+
 function isRateLimitError(err: unknown): boolean {
   const status = getHttpStatus(err);
   if (status === 429 || status === 503) return true;
@@ -113,6 +136,15 @@ function isAuthOrConfigError(err: unknown): boolean {
   return msg.includes('api key not valid') || msg.includes('invalid api key') || msg.includes('permission_denied');
 }
 
+function uniqueModels(candidates: string[]): string[] {
+  const out: string[] = [];
+  for (const m of candidates) {
+    const trimmed = m.trim();
+    if (trimmed && !out.includes(trimmed)) out.push(trimmed);
+  }
+  return out;
+}
+
 async function sleep(ms: number): Promise<void> {
   await new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -127,22 +159,23 @@ async function withRateLimitRetry<T>(fn: () => Promise<T>): Promise<T> {
         return await fn();
       } catch (retryErr) {
         if (isRateLimitError(retryErr)) {
-          throw new GeminiRateLimitError(
-            retryErr instanceof Error ? retryErr.message : 'Gemini rate limit or high demand reached.'
-          );
+          const msg =
+            retryErr instanceof Error ? retryErr.message : 'Gemini rate limit or high demand reached.';
+          recordGeminiFallback(`Rate limit or high demand: ${msg}`, msg);
+          throw new GeminiRateLimitError(msg);
         }
         if (isAuthOrConfigError(retryErr)) {
-          throw new GeminiUnavailableError(
-            `AI unavailable: ${retryErr instanceof Error ? retryErr.message : 'Invalid Gemini credentials.'}`
-          );
+          const msg = retryErr instanceof Error ? retryErr.message : 'Invalid Gemini credentials.';
+          recordGeminiFallback(`Authentication failed: ${msg}`, msg);
+          throw new GeminiUnavailableError(`AI unavailable: ${msg}`);
         }
         throw retryErr;
       }
     }
     if (isAuthOrConfigError(err)) {
-      throw new GeminiUnavailableError(
-        `AI unavailable: ${err instanceof Error ? err.message : 'Invalid Gemini credentials.'}`
-      );
+      const msg = err instanceof Error ? err.message : 'Invalid Gemini credentials.';
+      recordGeminiFallback(`Authentication failed: ${msg}`, msg);
+      throw new GeminiUnavailableError(`AI unavailable: ${msg}`);
     }
     throw err;
   }
@@ -168,46 +201,68 @@ export async function runPlannerInteractionTurn(params: {
   model?: string;
 }): Promise<PlannerTurnResult> {
   const ai = getGeminiClient();
-  const model = params.model ?? PLANNER_MODEL;
+  const primaryModel = params.model ?? getGeminiPlannerModel();
+  const candidateModels = uniqueModels([
+    primaryModel,
+    getGeminiReaderModel(),
+    getGeminiReaderFallbackModel(),
+  ]);
 
-  const requestBody = {
-    model,
-    system_instruction: params.systemInstruction,
-    tools: params.tools,
-    generation_config: {
-      thinking_level: PLANNER_THINKING_LEVEL,
-    },
-    store: true,
-    ...(params.previousInteractionId ? { previous_interaction_id: params.previousInteractionId } : {}),
-    input: params.input as never,
-  };
+  let interaction: Record<string, unknown> | null = null;
+  let usedModel = primaryModel;
+  let lastModelErr: unknown = null;
 
-  let interaction;
-  try {
-    interaction = await withRateLimitRetry(() => ai.interactions.create(requestBody as never));
-  } catch (err) {
-    const status = getHttpStatus(err);
-    const msg = err instanceof Error ? err.message.toLowerCase() : '';
-    if (params.previousInteractionId && (status === 404 || msg.includes('not found'))) {
-      throw new GeminiInteractionExpiredError(
-        `Interaction ${params.previousInteractionId} is unavailable on server.`
-      );
-    }
-    // Automatic fallback to READER_MODEL (gemini-3.5-flash-lite) if gemini-4-hydrogen encounters 503 high demand or rate limit
-    if (model === PLANNER_MODEL && (status === 503 || status === 429 || isRateLimitError(err))) {
-      const fallbackBody = {
-        ...requestBody,
-        model: READER_MODEL,
-        generation_config: undefined,
-      };
-      try {
-        interaction = await ai.interactions.create(fallbackBody as never);
-      } catch (fallbackErr) {
-        throw fallbackErr;
+  for (let i = 0; i < candidateModels.length; i += 1) {
+    const candidate = candidateModels[i];
+    const requestBody = {
+      model: candidate,
+      system_instruction: params.systemInstruction,
+      tools: params.tools,
+      ...(i === 0
+        ? {
+            generation_config: {
+              thinking_level: PLANNER_THINKING_LEVEL,
+            },
+          }
+        : {}),
+      store: true,
+      ...(params.previousInteractionId ? { previous_interaction_id: params.previousInteractionId } : {}),
+      input: params.input as never,
+    };
+
+    try {
+      interaction = (await withRateLimitRetry(() =>
+        ai.interactions.create(requestBody as never)
+      )) as unknown as Record<string, unknown>;
+      usedModel = candidate;
+      recordGeminiSuccess(usedModel);
+      break;
+    } catch (err) {
+      if (params.previousInteractionId && isModelNotFoundError(err)) {
+        throw new GeminiInteractionExpiredError(
+          `Interaction ${params.previousInteractionId} is unavailable on server.`
+        );
       }
-    } else {
+      lastModelErr = err;
+      const canFallback = isModelNotFoundError(err) || err instanceof GeminiRateLimitError || isRateLimitError(err);
+      if (canFallback && i + 1 < candidateModels.length) {
+        continue;
+      }
+      if (isModelNotFoundError(err)) {
+        const msg = err instanceof Error ? err.message : 'Configured Gemini model not found (404).';
+        recordGeminiFallback(`Model "${candidate}" unavailable (404); using deterministic fallback.`, msg);
+        throw new GeminiUnavailableError(
+          `Deterministic fallback active (model unavailable): ${msg}`
+        );
+      }
       throw err;
     }
+  }
+
+  if (!interaction) {
+    const msg = lastModelErr instanceof Error ? lastModelErr.message : 'Gemini model invocation failed.';
+    recordGeminiFallback(`Deterministic fallback active: ${msg}`, msg);
+    throw new GeminiUnavailableError(`Deterministic fallback active: ${msg}`);
   }
 
   const steps = Array.isArray(interaction.steps) ? interaction.steps : [];
@@ -249,7 +304,7 @@ export async function runPlannerInteractionTurn(params: {
 
   return {
     interactionId: String(interaction.id),
-    model,
+    model: usedModel,
     status: String(interaction.status ?? 'completed'),
     text: combinedText,
     thoughtSummary: thoughtChunks.length > 0 ? thoughtChunks.join('\n').slice(0, 600) : null,
@@ -287,19 +342,38 @@ export async function runIsolatedReader(input: {
       } as never)
     );
 
-  let usedModel = READER_MODEL;
-  let interaction;
-  try {
-    interaction = await invokeModel(READER_MODEL);
-  } catch (err) {
-    const status = getHttpStatus(err);
-    const msg = err instanceof Error ? err.message.toLowerCase() : '';
-    if (status === 404 || msg.includes('not found') || msg.includes('unsupported model')) {
-      usedModel = READER_FALLBACK_MODEL;
-      interaction = await invokeModel(READER_FALLBACK_MODEL);
-    } else {
+  const candidates = uniqueModels([getGeminiReaderModel(), getGeminiReaderFallbackModel()]);
+  let usedModel = candidates[0];
+  let interaction: Record<string, unknown> | null = null;
+  let lastErr: unknown = null;
+
+  for (let i = 0; i < candidates.length; i += 1) {
+    const candidate = candidates[i];
+    try {
+      interaction = (await invokeModel(candidate)) as unknown as Record<string, unknown>;
+      usedModel = candidate;
+      recordGeminiSuccess(usedModel);
+      break;
+    } catch (err) {
+      lastErr = err;
+      if (isModelNotFoundError(err) && i + 1 < candidates.length) {
+        continue;
+      }
+      if (isModelNotFoundError(err)) {
+        const msg = err instanceof Error ? err.message : 'Configured Gemini reader model not found (404).';
+        recordGeminiFallback(`Reader model "${candidate}" unavailable (404); using deterministic fallback.`, msg);
+        throw new GeminiUnavailableError(
+          `Deterministic fallback active (reader model unavailable): ${msg}`
+        );
+      }
       throw err;
     }
+  }
+
+  if (!interaction) {
+    const msg = lastErr instanceof Error ? lastErr.message : 'Gemini reader invocation failed.';
+    recordGeminiFallback(`Deterministic fallback active: ${msg}`, msg);
+    throw new GeminiUnavailableError(`Deterministic fallback active: ${msg}`);
   }
 
   let rawOut = typeof interaction.output_text === 'string' ? interaction.output_text.trim() : '';
@@ -333,19 +407,55 @@ export async function runIsolatedReader(input: {
 
 export async function runGoogleSearchResearch(query: string): Promise<WebResearchResult> {
   const ai = getGeminiClient();
-  const interaction = await withRateLimitRetry(() =>
-    ai.interactions.create({
-      model: PLANNER_MODEL,
-      system_instruction:
-        'You are performing bounded web verification for a personal security review. Summarize verified facts concisely and rely strictly on search results.',
-      tools: [{ type: 'google_search' }],
-      generation_config: {
-        thinking_level: 'low',
-      },
-      store: false,
-      input: query.slice(0, 300),
-    } as never)
-  );
+  const candidates = uniqueModels([
+    getGeminiPlannerModel(),
+    getGeminiReaderModel(),
+    getGeminiReaderFallbackModel(),
+  ]);
+
+  let usedModel = candidates[0];
+  let interaction: Record<string, unknown> | null = null;
+  let lastErr: unknown = null;
+
+  for (let i = 0; i < candidates.length; i += 1) {
+    const candidate = candidates[i];
+    try {
+      interaction = (await withRateLimitRetry(() =>
+        ai.interactions.create({
+          model: candidate,
+          system_instruction:
+            'You are performing bounded web verification for a personal security review. Summarize verified facts concisely and rely strictly on search results.',
+          tools: [{ type: 'google_search' }],
+          ...(i === 0 ? { generation_config: { thinking_level: 'low' } } : {}),
+          store: false,
+          input: query.slice(0, 300),
+        } as never)
+      )) as unknown as Record<string, unknown>;
+      usedModel = candidate;
+      recordGeminiSuccess(usedModel);
+      break;
+    } catch (err) {
+      lastErr = err;
+      const canFallback = isModelNotFoundError(err) || err instanceof GeminiRateLimitError || isRateLimitError(err);
+      if (canFallback && i + 1 < candidates.length) {
+        continue;
+      }
+      if (isModelNotFoundError(err)) {
+        const msg = err instanceof Error ? err.message : 'Configured Gemini search model not found (404).';
+        recordGeminiFallback(`Search model "${candidate}" unavailable (404); using deterministic fallback.`, msg);
+        throw new GeminiUnavailableError(
+          `Deterministic fallback active (search model unavailable): ${msg}`
+        );
+      }
+      throw err;
+    }
+  }
+
+  if (!interaction) {
+    const msg = lastErr instanceof Error ? lastErr.message : 'Gemini search invocation failed.';
+    recordGeminiFallback(`Deterministic fallback active: ${msg}`, msg);
+    throw new GeminiUnavailableError(`Deterministic fallback active: ${msg}`);
+  }
 
   const sources: Array<{ title: string; url: string }> = [];
   const seenUrls = new Set<string>();
@@ -378,7 +488,7 @@ export async function runGoogleSearchResearch(query: string): Promise<WebResearc
         : '';
 
   return {
-    model: PLANNER_MODEL,
+    model: usedModel,
     summary: summary.slice(0, 2000),
     sources: sources.slice(0, 8),
   };

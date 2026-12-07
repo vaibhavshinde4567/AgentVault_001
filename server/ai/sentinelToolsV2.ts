@@ -873,7 +873,7 @@ export function registerSentinelToolAdapters(): void {
     };
   });
 
-  // 7. read_untrusted (Isolated gemini-3.5-flash-lite reader)
+  // 7. read_untrusted (Isolated reader model)
   registerToolAdapter('sentinel_read_untrusted', async ({ args }) => {
     const sourceLabel = String(args.source_label ?? 'external_content');
     let rawText = typeof args.text === 'string' ? args.text : '';

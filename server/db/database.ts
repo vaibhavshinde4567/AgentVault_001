@@ -680,6 +680,12 @@ export function runMigrations(db: DatabaseSync): void {
       updated_at TEXT NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS rate_limit_buckets (
+      bucket_key TEXT PRIMARY KEY,
+      count INTEGER NOT NULL,
+      reset_at INTEGER NOT NULL
+    );
+
     CREATE INDEX IF NOT EXISTS idx_agents_owner ON agents(owner_user_id);
     CREATE INDEX IF NOT EXISTS idx_audit_owner_ts ON audit_events(owner_user_id, seq DESC);
     CREATE INDEX IF NOT EXISTS idx_approvals_owner ON approvals(owner_user_id, decision);
@@ -710,6 +716,7 @@ export function runMigrations(db: DatabaseSync): void {
     CREATE INDEX IF NOT EXISTS idx_patrol_briefings_owner ON patrol_briefings(owner_user_id, created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_vault_history_item ON vault_item_history(vault_item_id, created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_demo_bank_logs_owner ON demo_bank_logs(owner_user_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_rate_limit_reset ON rate_limit_buckets(reset_at);
   `);
 
   // Safe non-destructive additive migrations for users table
