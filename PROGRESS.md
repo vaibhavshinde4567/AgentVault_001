@@ -37,6 +37,12 @@
 - [x] Harden `tests/unit/single_secret.test.ts` (`data/.secret` isolated temp-dir persistence test + Windows NTFS note in `docs/LIMITATIONS.md` + 15s timeout) (2026-12-07)
 - [x] Verify `npm ci && npm run lint && npm test && npm run build` in clean copy `/tmp/av-ci-verify` (PASS 63/63) (2026-12-07)
 
+### Phase 1.6: Fix Red macOS & Windows CI Failures
+- [x] Perform full static audit (items 2a–2h) across `package-lock.json`, `package.json`, `.github/workflows/ci.yml`, `server/`, `scripts/`, and `tests/` (2026-12-07; remote macOS/Windows logs were blank so audit was static + clean-copy verified)
+- [x] Regenerate `package-lock.json` cleanly without existing `node_modules` (`rm -rf package-lock.json node_modules && npm install` on `npm 10.9.9`) so all optional binaries (`darwin-arm64`, `darwin-x64`, `win32-x64*`, `linux-x64*`) for `@esbuild`, `@rolldown/binding`, `@tailwindcss/oxide`, `@typescript/typescript-*`, and `lightningcss` are locked (307 packages, 0 vulnerabilities) (2026-12-07)
+- [x] Harden cross-platform test & CI hygiene: `fs.realpathSync(os.tmpdir()...)`, `fs.rmSync(..., { maxRetries: 5, retryDelay: 100 })`, ephemeral `PORT=0`, 30s subprocess timeouts in `tests/unit/single_secret.test.ts` and `tests/security/sentinel_e2e.test.ts`; `PORT=0` fix in `server.ts`; `fail-fast: false`, `timeout-minutes: 15`, and runner OS/Node/npm logging in `.github/workflows/ci.yml` (2026-12-07)
+- [ ] Verify real GitHub Actions `macos-latest` and `windows-latest` runners after push (NOT VERIFIED locally — awaiting GitHub Actions push result)
+
 ### Phase 2: Fix Every Confirmed Defect
 - [ ] 2.1 Purge stale references to `AGENTVAULT_JWT_SECRET` and `AGENTVAULT_VAULT_SECRET`
 - [ ] 2.2 Supabase migrations discovery: dynamic sorted runner including `0006` migration

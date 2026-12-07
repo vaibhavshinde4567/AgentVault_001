@@ -79,10 +79,10 @@ test('Single Secret Phase 1: Production boot without or with weak AGENTVAULT_SEC
       env: {
         ...process.env,
         NODE_ENV: 'production',
-        PORT: '39999',
+        PORT: '0',
         AGENTVAULT_SECRET: '',
       },
-      timeout: 15000,
+      timeout: 30000,
       encoding: 'utf8',
     }
   );
@@ -105,10 +105,10 @@ test('Single Secret Phase 1: Production boot without or with weak AGENTVAULT_SEC
       env: {
         ...process.env,
         NODE_ENV: 'production',
-        PORT: '39998',
+        PORT: '0',
         AGENTVAULT_SECRET: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
       },
-      timeout: 15000,
+      timeout: 30000,
       encoding: 'utf8',
     }
   );
@@ -118,7 +118,7 @@ test('Single Secret Phase 1: Production boot without or with weak AGENTVAULT_SEC
 });
 
 test('Single Secret Phase 1: Local dev mode creates persistent data/.secret (file mode 0600 on POSIX)', () => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'av-dev-secret-'));
+  const tmpDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'av-dev-secret-')));
   try {
     const cryptoModuleUrl = new URL('../../server/core/crypto.ts', import.meta.url).href;
     const probeScript = `process.chdir(${JSON.stringify(tmpDir)}); const { getRawSecret } = await import(${JSON.stringify(cryptoModuleUrl)}); console.log(getRawSecret());`;
@@ -131,7 +131,7 @@ test('Single Secret Phase 1: Local dev mode creates persistent data/.secret (fil
     const first = spawnSync(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', probeScript], {
       cwd: process.cwd(),
       env: runEnv,
-      timeout: 15000,
+      timeout: 30000,
       encoding: 'utf8',
     });
     assert.equal(first.status, 0, `Dev getRawSecret probe failed: ${first.stderr}`);
@@ -139,7 +139,7 @@ test('Single Secret Phase 1: Local dev mode creates persistent data/.secret (fil
     const second = spawnSync(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', probeScript], {
       cwd: process.cwd(),
       env: runEnv,
-      timeout: 15000,
+      timeout: 30000,
       encoding: 'utf8',
     });
     assert.equal(second.status, 0, `Second dev getRawSecret probe failed: ${second.stderr}`);
@@ -161,7 +161,7 @@ test('Single Secret Phase 1: Local dev mode creates persistent data/.secret (fil
       assert.equal(secretContent, secret1);
     }
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
 

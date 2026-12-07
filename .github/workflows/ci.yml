@@ -13,12 +13,17 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: "22.18.0"
           cache: "npm"
+      - name: Print runner environment
+        run: |
+          node -e "console.log({ os: process.platform, arch: process.arch, node: process.version })"
+          npm -v
       - name: Generate per-run AGENTVAULT_SECRET
         run: node -e "const fs=require('fs'),c=require('crypto');fs.appendFileSync(process.env.GITHUB_ENV,'AGENTVAULT_SECRET='+c.randomBytes(32).toString('hex')+'\n')"
       - run: npm ci

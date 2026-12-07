@@ -32,7 +32,7 @@ async function startServer() {
   }
 
   const app = express();
-  const PORT = Number(process.env.PORT) || 3000;
+  const PORT = process.env.PORT !== undefined && process.env.PORT !== '' ? Number(process.env.PORT) : 3000;
   app.set('trust proxy', 1);
 
   // Enforce bounded JSON body size (128KB) to prevent oversized payload abuse

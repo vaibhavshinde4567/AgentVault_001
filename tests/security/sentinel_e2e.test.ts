@@ -432,7 +432,7 @@ test('Audit hash chain detects tampering via verifyAuditHashChain', async () => 
 });
 
 test('OAuth popup handshake endpoints & cross-restart owner bearer sessions work reliably', async () => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'av-restart-'));
+  const tmpDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'av-restart-')));
   const dbFile = path.join(tmpDir, 'agentvault.db');
   const prevSecret = process.env.AGENTVAULT_SECRET;
   process.env.AGENTVAULT_SECRET = 'AgentVaultPersistentSessionSecret32Chars!';
@@ -497,6 +497,6 @@ test('OAuth popup handshake endpoints & cross-restart owner bearer sessions work
     if (srv2) await srv2.close();
     if (prevSecret === undefined) delete process.env.AGENTVAULT_SECRET;
     else process.env.AGENTVAULT_SECRET = prevSecret;
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
